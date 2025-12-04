@@ -1,0 +1,37 @@
+{
+  "name": "arduino-upload-webserial-tool",
+  "version": "1.0.0",
+  "description": "Automated protocol strategy generator and testing tool for Arduino WebSerial API uploads",
+  "type": "module",
+  "scripts": {
+    "dev": "vite --port 5174",
+    "build": "vite build",
+    "preview": "vite preview",
+    "generate:strategy": "node scripts/generate-strategy.js",
+    "generate:test": "node scripts/generate-test.js",
+    "extract:protocol": "node scripts/extract-protocol.js",
+    "validate:all": "node scripts/validate-all.js",
+    "test": "npm run validate:all"
+  },
+  "dependencies": {
+    "js-yaml": "^4.1.0"
+  },
+  "devDependencies": {
+    "vite": "^7.2.4"
+  },
+  "keywords": [
+    "arduino",
+    "webserial",
+    "stk500",
+    "bossa",
+    "avr109",
+    "protocol",
+    "upload"
+  ],
+  "author": "TempeHS Arduino Development Team",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/benpaddlejones/Arduino_Upload_to_WebSerialAPI_Tool.git"
+  }
+}

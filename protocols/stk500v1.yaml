@@ -1,0 +1,140 @@
+# STK500v1 Protocol Configuration for AVR boards
+# Reference: avrdude/src/stk500.c
+
+protocol: STK500v1
+variant: optiboot
+description: STK500v1 bootloader protocol for Arduino Uno/Nano (Optiboot)
+
+boards:
+  - fqbn: arduino:avr:uno
+    name: Arduino Uno
+    vid: "0x2341"
+    pid: "0x0043"
+    mcu: atmega328p
+    
+  - fqbn: arduino:avr:nano
+    name: Arduino Nano
+    vid: "0x1A86"
+    pid: "0x7523"
+    mcu: atmega328p
+
+serial:
+  baud_upload: 115200
+  data_bits: 8
+  stop_bits: 1
+  parity: none
+
+timing:
+  sync_timeout_ms: 500
+  command_timeout_ms: 500
+  write_timeout_ms: 1000
+  sync_retries: 5
+
+memory:
+  flash_size: 0x8000          # 32KB for ATmega328P
+  page_size: 128              # 128 bytes per page
+  boot_start: 0x7E00          # Bootloader location
+
+# Binary protocol - all values are bytes
+constants:
+  # Sync/response bytes
+  STK_OK: 0x10
+  STK_FAILED: 0x11
+  STK_UNKNOWN: 0x12
+  STK_NODEVICE: 0x13
+  STK_INSYNC: 0x14
+  STK_NOSYNC: 0x15
+  CRC_EOP: 0x20               # End of packet
+  
+  # Commands
+  STK_GET_SYNC: 0x30
+  STK_GET_SIGN_ON: 0x31
+  STK_GET_PARAMETER: 0x41
+  STK_SET_DEVICE: 0x42
+  STK_SET_DEVICE_EXT: 0x45
+  STK_ENTER_PROGMODE: 0x50
+  STK_LEAVE_PROGMODE: 0x51
+  STK_LOAD_ADDRESS: 0x55
+  STK_UNIVERSAL: 0x56
+  STK_PROG_PAGE: 0x64
+  STK_READ_PAGE: 0x74
+  STK_READ_SIGN: 0x75
+  
+  # Parameters
+  STK_SW_MAJOR: 0x81
+  STK_SW_MINOR: 0x82
+
+commands:
+  get_sync:
+    send: [0x30, 0x20]
+    expect: [0x14, 0x10]
+    description: "Synchronize with bootloader"
+    
+  get_parameter:
+    send: [0x41, "{param}", 0x20]
+    expect: [0x14, "{value}", 0x10]
+    description: "Get bootloader parameter"
+    
+  enter_progmode:
+    send: [0x50, 0x20]
+    expect: [0x14, 0x10]
+    description: "Enter programming mode"
+    
+  leave_progmode:
+    send: [0x51, 0x20]
+    expect: [0x14, 0x10]
+    description: "Leave programming mode"
+    
+  load_address:
+    send: [0x55, "{addr_low}", "{addr_high}", 0x20]
+    expect: [0x14, 0x10]
+    description: "Load word address for next operation"
+    
+  prog_page:
+    send: [0x64, "{size_high}", "{size_low}", 0x46, "{data...}", 0x20]
+    expect: [0x14, 0x10]
+    description: "Program flash page (0x46 = 'F' for flash)"
+    
+  read_sign:
+    send: [0x75, 0x20]
+    expect: [0x14, "{sig0}", "{sig1}", "{sig2}", 0x10]
+    description: "Read device signature"
+
+handshake_sequence:
+  - name: "Sync"
+    command: get_sync
+    retries: 5
+    required: true
+    
+  - name: "Get SW Major"
+    command: get_parameter
+    params:
+      param: 0x81
+    required: false
+    
+  - name: "Enter Programming Mode"
+    command: enter_progmode
+    required: true
+    
+  - name: "Read Signature"
+    command: read_sign
+    validate: "signature matches expected MCU"
+    required: true
+
+write_sequence:
+  - name: "Load Address"
+    command: load_address
+    params:
+      addr_low: "{page_address & 0xFF}"
+      addr_high: "{(page_address >> 8) & 0xFF}"
+      
+  - name: "Program Page"
+    command: prog_page
+    params:
+      size_high: "{(page_size >> 8) & 0xFF}"
+      size_low: "{page_size & 0xFF}"
+      data: "{page_data}"
+
+reset_sequence:
+  - name: "Leave Programming Mode"
+    command: leave_progmode

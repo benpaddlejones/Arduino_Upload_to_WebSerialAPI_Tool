@@ -1,0 +1,121 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Arduino Upload to WebSerial API Tool</title>
+  <style>
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Oxygen, Ubuntu, sans-serif;
+      max-width: 900px;
+      margin: 0 auto;
+      padding: 2rem;
+      background: #1e1e1e;
+      color: #d4d4d4;
+    }
+    h1 { color: #569cd6; }
+    h2 { color: #4ec9b0; margin-top: 2rem; }
+    a { color: #9cdcfe; }
+    code { 
+      background: #2d2d2d; 
+      padding: 0.2em 0.4em; 
+      border-radius: 3px;
+      font-family: 'Fira Code', 'Consolas', monospace;
+    }
+    pre {
+      background: #2d2d2d;
+      padding: 1rem;
+      border-radius: 5px;
+      overflow-x: auto;
+    }
+    .card {
+      background: #252526;
+      border: 1px solid #3c3c3c;
+      border-radius: 8px;
+      padding: 1rem 1.5rem;
+      margin: 1rem 0;
+    }
+    .card h3 { margin-top: 0; color: #dcdcaa; }
+    ul { line-height: 1.8; }
+    .status-done { color: #4ec9b0; }
+    .status-pending { color: #ce9178; }
+    .status-wip { color: #dcdcaa; }
+  </style>
+</head>
+<body>
+  <h1>Arduino Upload to WebSerial API Tool</h1>
+  <p>Automated protocol strategy generator and testing tool for Arduino WebSerial API uploads.</p>
+
+  <h2>Quick Links</h2>
+  <div class="card">
+    <h3>Protocol Tests</h3>
+    <ul>
+      <li><a href="tests/protocol-test.html">Protocol Test (R4 WiFi)</a> - Full upload simulation</li>
+      <li><a href="tests/protocol-commands-only-test.html">Commands Only Test</a> - Command sequence verification</li>
+      <li><a href="tests/protocol-timing-test.html">Timing Test</a> - Timing verification</li>
+      <li><a href="tests/protocol-exact-test.html">Exact Test</a> - Byte-for-byte verification</li>
+      <li><a href="tests/firmware-trace-test.html">Firmware Trace Test</a> - Trace capture test</li>
+    </ul>
+  </div>
+
+  <div class="card">
+    <h3>Documentation</h3>
+    <ul>
+      <li><a href="UPLOAD_STRATEGY_AUTOMATION_PLAN.md">Automation Plan</a> - Full implementation plan</li>
+      <li><a href="docs/analysis/R4-USB-Protocol-Analysis.md">R4 Protocol Analysis</a></li>
+      <li><a href="docs/analysis/bossa-handshake-findings.md">BOSSA Handshake Findings</a></li>
+      <li><a href="docs/howto/wireshark-usb-capture.md">Wireshark USB Capture Guide</a></li>
+    </ul>
+  </div>
+
+  <h2>Board Support Status</h2>
+  <div class="card">
+    <h3>Tier 1: High Priority</h3>
+    <ul>
+      <li><span class="status-done">✅</span> Arduino Uno R4 WiFi (BOSSA)</li>
+      <li><span class="status-pending">⏳</span> Arduino Uno R4 Minima (BOSSA)</li>
+      <li><span class="status-wip">🔨</span> Arduino Uno (STK500v1) - needs verification</li>
+      <li><span class="status-wip">🔨</span> Arduino Nano (STK500v1) - needs verification</li>
+      <li><span class="status-pending">⏳</span> Arduino Mega 2560 (STK500v2)</li>
+      <li><span class="status-pending">⏳</span> Arduino Leonardo (AVR109)</li>
+    </ul>
+    
+    <h3>Tier 2: SAMD/Native USB</h3>
+    <ul>
+      <li><span class="status-pending">⏳</span> Arduino MKR WiFi 1010 (BOSSA)</li>
+      <li><span class="status-pending">⏳</span> Arduino Nano 33 IoT (BOSSA)</li>
+      <li><span class="status-pending">⏳</span> Arduino Zero (BOSSA)</li>
+    </ul>
+    
+    <h3>Tier 3: Other</h3>
+    <ul>
+      <li><span class="status-done">✅</span> Raspberry Pi Pico (UF2 download)</li>
+      <li><span class="status-pending">⏳</span> Arduino Nano ESP32 (esptool)</li>
+    </ul>
+  </div>
+
+  <h2>Getting Started</h2>
+  <pre><code># Install dependencies
+npm install
+
+# Start development server
+npm run dev
+
+# Run validation tests
+npm test</code></pre>
+
+  <h2>Automation Scripts</h2>
+  <pre><code># Extract protocol from C++ source
+node scripts/extract-protocol.js reference-source/stk500.c > protocols/stk500v1.yaml
+
+# Generate strategy from protocol config
+node scripts/generate-strategy.js protocols/stk500v1.yaml > src/strategies/STK500v1Strategy.js
+
+# Generate test from protocol config
+node scripts/generate-test.js protocols/stk500v1.yaml > tests/protocol-stk500v1-test.html</code></pre>
+
+  <footer style="margin-top: 3rem; padding-top: 1rem; border-top: 1px solid #3c3c3c; color: #808080;">
+    <p>Part of the TempeHS Arduino DevContainer project</p>
+  </footer>
+</body>
+</html>
