@@ -428,7 +428,7 @@ async function runTests() {
   // Now we would run our implementation and capture its trace
   // For now, generate a "simulated actual" trace to demonstrate comparison
   console.log("\n[2] To test actual implementation:");
-  console.log("    1. Import Bossa.js and R4WifiStrategy.js");
+  console.log("    1. Import Bossa.js and BOSSAStrategy.js");
   console.log("    2. Use MockPort with trace capture");
   console.log("    3. Run flash() method");
   console.log("    4. Compare captured trace vs reference");

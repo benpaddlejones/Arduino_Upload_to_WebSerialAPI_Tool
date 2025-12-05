@@ -169,6 +169,27 @@ For each generated strategy:
 
 ## Implementation Steps
 
+### Step 0: Web UI Orchestration Layer
+
+Purpose: give researchers a single browser-based surface to select a board, choose a matching upload strategy, and run the two critical validation harnesses (command comparison + timing simulation).
+
+**Deliverables**
+
+- `/index.html` loads a lightweight Vite-hosted app shell with `<div id="app">`.
+- `src/main.js` renders the UI, fetches data, runs tests, and builds downloadable TXT reports.
+- Bridge endpoint `GET /api/strategies` (in `arduino-bridge/server.js`) enumerates available strategy modules from `Arduino_Upload_to_WebSerialAPI_Tool/src/strategies`.
+- UI fetches `GET /api/boards` for installed FQBNs.
+- UI stores run history (latest selection + report) in-memory so users can re-download without rerunning.
+- UI remains framework-free (vanilla DOM) to minimise bundle size and keep focus on test harness reuse.
+
+**Workflow**
+
+1. Fetch boards and strategies in parallel on load; populate `<select>` controls.
+2. When user presses **Run comparison**, sequentially execute the command comparison harness followed by the timing harness.
+3. Collect structured results from both runs, generate a combined text report, and render a summary table on screen.
+4. Expose a **Download TXT report** action that streams the aggregated log to disk (`report-<board>-<strategy>-<timestamp>.txt`).
+5. Disable the run button while tests execute and surface progress text so the timing run’s deliberate delays do not feel like a hang.
+
 ### Step 1: Create Protocol Config Directory
 
 ```

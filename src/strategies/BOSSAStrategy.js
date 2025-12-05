@@ -1,10 +1,10 @@
 import { Bossa } from "../protocols/Bossa.js";
 
 /**
- * R4 WiFi Upload Strategy using BOSSA/SAM-BA Protocol
+ * BOSSA Upload Strategy using SAM-BA Protocol
  *
- * This strategy handles firmware uploads to Arduino UNO R4 WiFi boards via Web Serial API.
- * The R4 WiFi uses an ESP32-S3 as a USB bridge to the Renesas RA4M1 microcontroller.
+ * This strategy handles firmware uploads to boards using the BOSSA/SAM-BA protocol via Web Serial API.
+ * Supports: Arduino R4 WiFi, R4 Minima, Nano R4, and other Renesas/SAMD boards.
  *
  * BOOTLOADER ENTRY: Works reliably via 1200 baud touch
  * =======================================================
@@ -23,9 +23,9 @@ import { Bossa } from "../protocols/Bossa.js";
  * SOURCE OF TRUTH:
  * @see https://github.com/arduino/arduino-renesas-bootloader/blob/main/src/bossa.c
  */
-export class R4WifiStrategy {
+export class BOSSAStrategy {
   constructor() {
-    this.name = "R4 WiFi (BOSSA/SAM-BA)";
+    this.name = "BOSSA/SAM-BA";
 
     // R4 WiFi bootloader confirmed at 230400 from Wireshark capture
     this.PRIMARY_BAUD = 230400;
