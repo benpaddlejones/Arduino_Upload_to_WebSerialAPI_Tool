@@ -1,0 +1,476 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Config vs YAML Validation Test</title>
+    <style>
+      body {
+        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto,
+          sans-serif;
+        max-width: 1200px;
+        margin: 0 auto;
+        padding: 20px;
+        background: #1e1e1e;
+        color: #d4d4d4;
+      }
+      h1,
+      h2,
+      h3 {
+        color: #569cd6;
+      }
+      .test-section {
+        background: #252526;
+        border-radius: 8px;
+        padding: 15px;
+        margin: 15px 0;
+        border-left: 4px solid #569cd6;
+      }
+      .pass {
+        border-left-color: #4ec9b0;
+      }
+      .fail {
+        border-left-color: #f14c4c;
+      }
+      .warn {
+        border-left-color: #dcdcaa;
+      }
+      .match {
+        color: #4ec9b0;
+      }
+      .mismatch {
+        color: #f14c4c;
+        font-weight: bold;
+      }
+      .missing {
+        color: #dcdcaa;
+      }
+      .field {
+        color: #9cdcfe;
+        font-family: monospace;
+      }
+      .value {
+        color: #ce9178;
+        font-family: monospace;
+      }
+      table {
+        width: 100%;
+        border-collapse: collapse;
+        margin: 10px 0;
+      }
+      th,
+      td {
+        padding: 8px 12px;
+        text-align: left;
+        border-bottom: 1px solid #3c3c3c;
+      }
+      th {
+        background: #2d2d2d;
+        color: #569cd6;
+      }
+      .summary {
+        display: flex;
+        gap: 20px;
+        margin: 20px 0;
+      }
+      .summary-item {
+        padding: 15px 25px;
+        border-radius: 8px;
+        text-align: center;
+      }
+      .summary-item.pass {
+        background: rgba(78, 201, 176, 0.2);
+      }
+      .summary-item.fail {
+        background: rgba(241, 76, 76, 0.2);
+      }
+      .summary-item.warn {
+        background: rgba(220, 220, 170, 0.2);
+      }
+      .summary-count {
+        font-size: 2em;
+        font-weight: bold;
+      }
+      button {
+        background: #0e639c;
+        color: white;
+        border: none;
+        padding: 10px 20px;
+        border-radius: 4px;
+        cursor: pointer;
+        margin: 5px;
+      }
+      button:hover {
+        background: #1177bb;
+      }
+      #log {
+        background: #1e1e1e;
+        border: 1px solid #3c3c3c;
+        padding: 10px;
+        font-family: monospace;
+        font-size: 12px;
+        max-height: 300px;
+        overflow-y: auto;
+        white-space: pre-wrap;
+      }
+    </style>
+  </head>
+  <body>
+    <h1>🔍 Config vs YAML Protocol Validation</h1>
+    <p>
+      Compares <strong>boardProtocols.js</strong> (strategy config) against
+      <strong>protocols/*.yaml</strong> (ground truth) to detect configuration
+      drift.
+    </p>
+
+    <div>
+      <button onclick="runAllTests()">▶ Run All Tests</button>
+      <button onclick="runBOSSATest()">Test BOSSA Config</button>
+      <button onclick="runSTK500Test()">Test STK500 Config</button>
+      <button onclick="testFirmwarePadding()">Test Firmware Padding</button>
+    </div>
+
+    <div class="summary" id="summary" style="display: none">
+      <div class="summary-item pass" id="matchCount">
+        <div class="summary-count">0</div>
+        <div>Matches</div>
+      </div>
+      <div class="summary-item fail" id="mismatchCount">
+        <div class="summary-count">0</div>
+        <div>Mismatches</div>
+      </div>
+      <div class="summary-item warn" id="warningCount">
+        <div class="summary-count">0</div>
+        <div>Warnings</div>
+      </div>
+    </div>
+
+    <div id="results"></div>
+
+    <h3>Console Log</h3>
+    <div id="log"></div>
+
+    <script type="module">
+      import {
+        loadProtocolYAML,
+        loadProtocolForBoard,
+        compareConfigToYAML,
+        validateFirmwareAgainstYAML,
+      } from "/src/config/protocolLoader.js";
+
+      import {
+        getProtocolConfig,
+        BOSSA_RENESAS_CONFIG,
+        STK500_CONFIG,
+        validateFirmware,
+        padFirmwareToChunkBoundary,
+      } from "/src/config/boardProtocols.js";
+
+      const log = (msg) => {
+        const logEl = document.getElementById("log");
+        logEl.textContent += msg + "\n";
+        logEl.scrollTop = logEl.scrollHeight;
+        console.log(msg);
+      };
+
+      const clearLog = () => {
+        document.getElementById("log").textContent = "";
+      };
+
+      // ========================================================================
+      // Test: BOSSA Config vs YAML
+      // ========================================================================
+      window.runBOSSATest = async function () {
+        clearLog();
+        const resultsEl = document.getElementById("results");
+        resultsEl.innerHTML = "<h2>🔧 BOSSA Protocol: Config vs YAML</h2>";
+
+        log("[TEST] Loading BOSSA YAML from /protocols/bossa-renesas.yaml...");
+
+        try {
+          const yamlSpec = await loadProtocolYAML(
+            "/protocols/bossa-renesas.yaml"
+          );
+          log(
+            `[TEST] YAML loaded: protocol=${yamlSpec.protocol}, variant=${yamlSpec.variant}`
+          );
+
+          const strategyConfig = BOSSA_RENESAS_CONFIG;
+          log(
+            `[TEST] Strategy config: protocol=${strategyConfig.protocol}, variant=${strategyConfig.variant}`
+          );
+
+          const comparison = compareConfigToYAML(strategyConfig, yamlSpec);
+
+          displayComparison("BOSSA Renesas", comparison, resultsEl);
+          updateSummary([comparison]);
+        } catch (error) {
+          log(`[ERROR] ${error.message}`);
+          resultsEl.innerHTML += `<div class="test-section fail"><p>❌ Error: ${error.message}</p></div>`;
+        }
+      };
+
+      // ========================================================================
+      // Test: STK500 Config vs YAML
+      // ========================================================================
+      window.runSTK500Test = async function () {
+        clearLog();
+        const resultsEl = document.getElementById("results");
+        resultsEl.innerHTML = "<h2>🔧 STK500 Protocol: Config vs YAML</h2>";
+
+        log("[TEST] Loading STK500 YAML from /protocols/stk500v1.yaml...");
+
+        try {
+          const yamlSpec = await loadProtocolYAML("/protocols/stk500v1.yaml");
+          log(`[TEST] YAML loaded: protocol=${yamlSpec.protocol}`);
+
+          const strategyConfig = STK500_CONFIG;
+          log(`[TEST] Strategy config: protocol=${strategyConfig.protocol}`);
+
+          const comparison = compareConfigToYAML(strategyConfig, yamlSpec);
+
+          displayComparison("STK500v1", comparison, resultsEl);
+          updateSummary([comparison]);
+        } catch (error) {
+          log(`[ERROR] ${error.message}`);
+          resultsEl.innerHTML += `<div class="test-section fail"><p>❌ Error: ${error.message}</p></div>`;
+        }
+      };
+
+      // ========================================================================
+      // Test: Firmware Padding Validation
+      // ========================================================================
+      window.testFirmwarePadding = async function () {
+        clearLog();
+        const resultsEl = document.getElementById("results");
+        resultsEl.innerHTML = "<h2>📐 Firmware Chunk Alignment Test</h2>";
+
+        log("[TEST] Loading BOSSA YAML...");
+        const yamlSpec = await loadProtocolYAML(
+          "/protocols/bossa-renesas.yaml"
+        );
+        const chunkSize = yamlSpec.memory?.chunk_size || 4096;
+        log(`[TEST] YAML chunk_size: ${chunkSize}`);
+
+        // Test cases: various firmware sizes
+        const testCases = [
+          { name: "Aligned (exactly 4 chunks)", size: 4096 * 4 },
+          { name: "Unaligned (demo_plotter-like)", size: 62916 },
+          { name: "Unaligned (demo_blink-like)", size: 52048 },
+          { name: "Small firmware", size: 1000 },
+          { name: "Almost aligned", size: 4096 * 3 - 1 },
+        ];
+
+        let html =
+          "<table><tr><th>Test Case</th><th>Size</th><th>Last Chunk</th><th>Padding Needed</th><th>Status</th></tr>";
+
+        for (const tc of testCases) {
+          // Create mock firmware with valid stack pointer
+          const firmware = new Uint8Array(tc.size);
+          // Set valid ARM stack pointer at start (0x20007f00)
+          firmware[0] = 0x00;
+          firmware[1] = 0x7f;
+          firmware[2] = 0x00;
+          firmware[3] = 0x20;
+
+          // Validate against YAML
+          const result = validateFirmwareAgainstYAML(firmware, yamlSpec);
+
+          // Also test our config-based validation
+          const configResult = validateFirmware(
+            firmware,
+            "arduino:renesas_uno:unor4wifi"
+          );
+
+          const remainder = tc.size % chunkSize;
+          const paddedSize = Math.ceil(tc.size / chunkSize) * chunkSize;
+          const paddingNeeded = paddedSize - tc.size;
+
+          const isAligned = remainder === 0;
+          const status = isAligned ? "✅ OK" : "⚠️ Needs Padding";
+          const statusClass = isAligned ? "match" : "mismatch";
+
+          html += `<tr>
+          <td>${tc.name}</td>
+          <td class="value">${tc.size}</td>
+          <td class="value">${remainder || chunkSize}</td>
+          <td class="value">${paddingNeeded}</td>
+          <td class="${statusClass}">${status}</td>
+        </tr>`;
+
+          log(
+            `[TEST] ${tc.name}: ${tc.size} bytes, last chunk ${
+              remainder || chunkSize
+            }, padding ${paddingNeeded}`
+          );
+
+          if (result.warnings.length > 0) {
+            log(`  YAML warnings: ${result.warnings.join("; ")}`);
+          }
+          if (configResult.warnings.length > 0) {
+            log(`  Config warnings: ${configResult.warnings.join("; ")}`);
+          }
+        }
+
+        html += "</table>";
+
+        // Test padding function
+        html += "<h3>Padding Function Test</h3>";
+        const testFirmware = new Uint8Array(62916);
+        testFirmware[0] = 0x00;
+        testFirmware[1] = 0x7f;
+        testFirmware[2] = 0x00;
+        testFirmware[3] = 0x20;
+
+        const padded = padFirmwareToChunkBoundary(
+          testFirmware,
+          "arduino:renesas_uno:unor4wifi"
+        );
+        const paddingCorrect = padded.length === 65536;
+
+        html += `<p>Original: <span class="value">${testFirmware.length}</span> bytes</p>`;
+        html += `<p>Padded: <span class="value">${padded.length}</span> bytes</p>`;
+        html += `<p>Status: <span class="${
+          paddingCorrect ? "match" : "mismatch"
+        }">${paddingCorrect ? "✅ Correct" : "❌ Wrong"}</span></p>`;
+
+        resultsEl.innerHTML += `<div class="test-section ${
+          paddingCorrect ? "pass" : "fail"
+        }">${html}</div>`;
+      };
+
+      // ========================================================================
+      // Run All Tests
+      // ========================================================================
+      window.runAllTests = async function () {
+        clearLog();
+        const resultsEl = document.getElementById("results");
+        resultsEl.innerHTML = "<h2>🧪 Full Protocol Validation Suite</h2>";
+
+        const allComparisons = [];
+
+        // Test BOSSA
+        log("[TEST] === BOSSA Protocol ===");
+        try {
+          const bossaYaml = await loadProtocolYAML(
+            "/protocols/bossa-renesas.yaml"
+          );
+          const bossaComparison = compareConfigToYAML(
+            BOSSA_RENESAS_CONFIG,
+            bossaYaml
+          );
+          displayComparison("BOSSA Renesas", bossaComparison, resultsEl);
+          allComparisons.push(bossaComparison);
+        } catch (e) {
+          log(`[ERROR] BOSSA test failed: ${e.message}`);
+        }
+
+        // Test STK500
+        log("[TEST] === STK500 Protocol ===");
+        try {
+          const stk500Yaml = await loadProtocolYAML("/protocols/stk500v1.yaml");
+          const stk500Comparison = compareConfigToYAML(
+            STK500_CONFIG,
+            stk500Yaml
+          );
+          displayComparison("STK500v1", stk500Comparison, resultsEl);
+          allComparisons.push(stk500Comparison);
+        } catch (e) {
+          log(`[ERROR] STK500 test failed: ${e.message}`);
+        }
+
+        // Test firmware padding
+        await window.testFirmwarePadding();
+
+        updateSummary(allComparisons);
+      };
+
+      // ========================================================================
+      // Display Helpers
+      // ========================================================================
+      function displayComparison(name, comparison, container) {
+        const statusClass = comparison.valid ? "pass" : "fail";
+        const statusIcon = comparison.valid ? "✅" : "❌";
+
+        let html = `<div class="test-section ${statusClass}">`;
+        html += `<h3>${statusIcon} ${name}</h3>`;
+
+        // Matches table
+        if (comparison.matches.length > 0) {
+          html += '<h4 class="match">✓ Matches</h4>';
+          html += "<table><tr><th>Field</th><th>Value</th></tr>";
+          for (const m of comparison.matches) {
+            html += `<tr><td class="field">${m.field}</td><td class="value">${m.value}</td></tr>`;
+          }
+          html += "</table>";
+        }
+
+        // Mismatches table (CRITICAL)
+        if (comparison.mismatches.length > 0) {
+          html +=
+            '<h4 class="mismatch">✗ Mismatches (Config drift detected!)</h4>';
+          html +=
+            "<table><tr><th>Field</th><th>YAML (Truth)</th><th>Config (Strategy)</th></tr>";
+          for (const m of comparison.mismatches) {
+            html += `<tr>
+            <td class="field">${m.field}</td>
+            <td class="value">${m.yamlValue}</td>
+            <td class="mismatch">${m.configValue}</td>
+          </tr>`;
+          }
+          html += "</table>";
+        }
+
+        // Missing in config
+        if (comparison.missingInConfig.length > 0) {
+          html += '<h4 class="missing">⚠ Missing in Config</h4>';
+          html += "<table><tr><th>YAML Key</th><th>Value</th></tr>";
+          for (const m of comparison.missingInConfig) {
+            html += `<tr><td class="field">${m.yamlKey}</td><td class="value">${m.yamlValue}</td></tr>`;
+          }
+          html += "</table>";
+        }
+
+        // Missing in YAML
+        if (comparison.missingInYAML.length > 0) {
+          html += '<h4 class="missing">ℹ️ Extra in Config (not in YAML)</h4>';
+          html += "<table><tr><th>Config Key</th><th>Value</th></tr>";
+          for (const m of comparison.missingInYAML) {
+            html += `<tr><td class="field">${m.field}</td><td class="value">${m.configValue}</td></tr>`;
+          }
+          html += "</table>";
+        }
+
+        html += "</div>";
+        container.innerHTML += html;
+      }
+
+      function updateSummary(comparisons) {
+        let matches = 0,
+          mismatches = 0,
+          warnings = 0;
+
+        for (const c of comparisons) {
+          matches += c.matches.length;
+          mismatches += c.mismatches.length;
+          warnings += c.missingInConfig.length + c.missingInYAML.length;
+        }
+
+        document
+          .getElementById("matchCount")
+          .querySelector(".summary-count").textContent = matches;
+        document
+          .getElementById("mismatchCount")
+          .querySelector(".summary-count").textContent = mismatches;
+        document
+          .getElementById("warningCount")
+          .querySelector(".summary-count").textContent = warnings;
+        document.getElementById("summary").style.display = "flex";
+      }
+
+      // Auto-run on load
+      log("[INIT] Config vs YAML Validation Test loaded");
+      log('[INIT] Click "Run All Tests" to validate protocol configurations');
+    </script>
+  </body>
+</html>

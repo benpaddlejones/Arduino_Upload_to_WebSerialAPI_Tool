@@ -10,6 +10,7 @@ This document provides comprehensive documentation for all tools in the Arduino 
    - [generate-strategy.js](#generate-strategyjs)
    - [generate-test.js](#generate-testjs)
    - [validate-all.js](#validate-alljs)
+   - [test-all-boards.js](#test-all-boardsjs)
 3. [Testing Infrastructure](#testing-infrastructure)
    - [boardProtocolMap.js](#boardprotocolmapjs)
    - [mockPorts.js](#mockportsjs)
@@ -217,27 +218,110 @@ Protocol Tests:
 
 ---
 
+### test-all-boards.js
+
+**Purpose**: Automatically test all installed Arduino boards from arduino-cli and generate a comprehensive report.
+
+**Usage**:
+
+```bash
+# Make sure the arduino-bridge server is running first
+cd arduino-bridge && npm start &
+
+# Run the test script
+node scripts/test-all-boards.js
+```
+
+**Features**:
+
+- **Dynamic Board Discovery**: Fetches all installed boards from the bridge server's `/api/boards` endpoint
+- **Protocol Detection**: Determines upload protocol for each board via `/api/board-details/:fqbn`
+- **Testability Analysis**: Identifies which boards can be tested (have mock port implementations)
+- **Markdown Report**: Generates a formatted markdown table of results
+
+**Output**:
+
+```
+Testing Board Support Status
+============================
+
+[01/33] Arduino UNO WiFi Rev2 (arduino:megaavr:uno2018)
+        Protocol: STK500 (Mock port available)
+        Result: ✓ TESTABLE
+
+[02/33] Arduino UNO R4 WiFi (arduino:renesas_uno:unor4wifi)
+        Protocol: BOSSA (Mock port available)
+        Result: ✓ TESTABLE
+
+...
+
+BOARD SUPPORT STATUS
+===================
+
+| Board Name | FQBN | Protocol | Status |
+|------------|------|----------|--------|
+| Arduino UNO WiFi Rev2 | arduino:megaavr:uno2018 | STK500 | ✓ Testable |
+| Arduino UNO R4 WiFi | arduino:renesas_uno:unor4wifi | BOSSA | ✓ Testable |
+...
+
+**Summary**: 32/33 boards testable (97%)
+```
+
+**Status**: Fully implemented - runs against live arduino-cli installation.
+
+---
+
 ## Testing Infrastructure
 
 Located in `src/testing/`
 
 ### boardProtocolMap.js
 
-**Purpose**: Map Arduino board FQBNs (Fully Qualified Board Names) to upload protocol types.
+**Purpose**: Map Arduino board FQBNs (Fully Qualified Board Names) to upload protocol types using dynamic lookup from arduino-cli.
+
+**Key Features**:
+
+- **Dynamic Protocol Detection**: Queries arduino-cli `board details` command to determine the actual upload tool
+- **Intelligent Caching**: Caches protocol lookups with 5-minute TTL for performance
+- **Fallback Logic**: Falls back to pattern-based matching if arduino-cli lookup fails
+- **Async/Sync APIs**: Provides both async functions (for browser) and sync functions (for Node.js scripts)
 
 **Exports**:
 
 ```javascript
 import {
-  PROTOCOL_TYPES, // Enum: STK500, BOSSA, ESPTOOL, RP2040, TEENSY
-  getProtocolForBoard, // FQBN → protocol type
+  PROTOCOL_TYPES, // Enum: STK500, BOSSA, ESPTOOL, RP2040, TEENSY, DFU, OPENOCD
+  getProtocolForBoard, // Async: FQBN → protocol type (uses arduino-cli)
+  getProtocolForBoardSync, // Sync: FQBN → protocol type (pattern-based only)
   getExpectedStrategyForBoard, // FQBN → strategy class name
-  isStrategyCompatible, // Check if strategy matches board
+  isStrategyCompatible, // Async: Check if strategy matches board
+  isStrategyCompatibleSync, // Sync: Check if strategy matches board
   getProtocolDescription, // Human-readable protocol name
+  hasMockPortForProtocol, // Check if protocol has mock implementation
 } from "./boardProtocolMap.js";
 ```
 
-**Protocol Mappings**:
+**Dynamic Protocol Detection**:
+
+The module queries the arduino-bridge server's `/api/board-details/:fqbn` endpoint, which runs:
+
+```bash
+arduino-cli board details --fqbn <fqbn> --format json
+```
+
+This extracts the `upload.tool` property to determine the actual protocol:
+
+| Upload Tool                | Protocol Type | Mock Port Available |
+| -------------------------- | ------------- | ------------------- |
+| `avrdude`                  | STK500        | ✅ Yes              |
+| `bossac`                   | BOSSA         | ✅ Yes              |
+| `esptool` / `esptool_py`   | ESPTOOL       | ❌ Not yet          |
+| `rp2040tools` / `picotool` | RP2040        | ❌ Not yet          |
+| `teensy*`                  | TEENSY        | ❌ Not yet          |
+| `dfu-util`                 | DFU           | ❌ Not yet          |
+| `openocd`                  | OPENOCD       | ❌ Not yet          |
+
+**Protocol Mappings** (Pattern-based fallback):
 | FQBN Pattern | Protocol | Strategy |
 |--------------|----------|----------|
 | `arduino:avr:*` | STK500 | AVRStrategy |
@@ -250,11 +334,21 @@ import {
 **Usage Example**:
 
 ```javascript
-const protocol = getProtocolForBoard("arduino:avr:uno");
-// Returns: 'stk500'
+// Async usage (browser, uses arduino-cli lookup)
+const protocol = await getProtocolForBoard("arduino:avr:uno");
+// Returns: 'stk500' (from arduino-cli: upload.tool = "avrdude")
 
-const compatible = isStrategyCompatible("arduino:avr:uno", "AVRStrategy");
-// Returns: { compatible: true }
+// Sync usage (Node.js scripts, pattern-based)
+const protocol = getProtocolForBoardSync("arduino:renesas_uno:unor4wifi");
+// Returns: 'bossa' (matches pattern "arduino:renesas_uno:*")
+
+// Compatibility check (async)
+const result = await isStrategyCompatible("arduino:avr:uno", "AVRStrategy");
+// Returns: { compatible: true, reason: "Protocol stk500 matches strategy" }
+
+// Check mock port availability
+const hasMock = hasMockPortForProtocol("bossa");
+// Returns: true (BOSSAMockPort is implemented)
 ```
 
 ---
@@ -367,7 +461,7 @@ const result = await runTimingSimulation({
   boardFqbn: "arduino:renesas_uno:unor4wifi",
   strategyName: "BOSSAStrategy",
   firmwareSize: 63 * 1024, // 63KB firmware
-  chunkSize: 2048, // Optional: override default
+  chunkSize: 4096, // Optional: override default (4096 for Renesas)
 });
 
 console.log(buildTimingReport(result));
@@ -662,6 +756,7 @@ npm run dev
 | `generate-strategy.js` | YAML config  | JS strategy class |
 | `generate-test.js`     | YAML config  | HTML test file    |
 | `validate-all.js`      | (none)       | Test discovery    |
+| `test-all-boards.js`   | (none)       | Board test report |
 
 | Test Module            | Purpose                 |
 | ---------------------- | ----------------------- |
@@ -672,5 +767,136 @@ npm run dev
 
 ---
 
-**Last Updated**: December 2024
+## Arduino Bridge Server API
+
+The arduino-bridge server (port 3001) provides REST endpoints for arduino-cli integration.
+
+### API Endpoints
+
+#### GET `/api/boards`
+
+Lists all installed Arduino boards.
+
+**Response**:
+
+```json
+{
+  "boards": [
+    { "name": "Arduino UNO R4 WiFi", "fqbn": "arduino:renesas_uno:unor4wifi" },
+    { "name": "Arduino UNO", "fqbn": "arduino:avr:uno" }
+  ]
+}
+```
+
+#### GET `/api/board-details/:fqbn`
+
+Get detailed board information including upload protocol.
+
+**Parameters**: `:fqbn` - Fully Qualified Board Name (URL encoded)
+
+**Example**:
+
+```bash
+curl "http://localhost:3001/api/board-details/arduino:renesas_uno:unor4wifi"
+```
+
+**Response**:
+
+```json
+{
+  "fqbn": "arduino:renesas_uno:unor4wifi",
+  "name": "Arduino UNO R4 WiFi",
+  "uploadTool": "bossac",
+  "protocolType": "bossa",
+  "use1200bpsTouch": true,
+  "toolsDependencies": ["bossac", "arm-none-eabi-gcc"]
+}
+```
+
+**Protocol Detection Logic**:
+| `uploadTool` Contains | `protocolType` |
+|----------------------|----------------|
+| `bossac`, `bossa` | `bossa` |
+| `avrdude` | `stk500` |
+| `esptool`, `esp` | `esptool` |
+| `picotool`, `rp2040` | `rp2040` |
+| `teensy` | `teensy` |
+| `dfu` | `dfu` |
+| `openocd` | `openocd` |
+
+#### GET `/api/strategies`
+
+Lists available upload strategy implementations.
+
+**Response**:
+
+```json
+{
+  "strategies": [
+    { "name": "AVRStrategy", "file": "AVRStrategy.js" },
+    { "name": "BOSSAStrategy", "file": "BOSSAStrategy.js" }
+  ]
+}
+```
+
+#### GET `/api/sketches`
+
+Lists sketch directories in the workspace.
+
+**Response**:
+
+```json
+{
+  "sketches": [
+    { "name": "demo_blink", "relativePath": "demo_blink" },
+    { "name": "demo_servo", "relativePath": "demo_servo" }
+  ]
+}
+```
+
+#### POST `/api/compile`
+
+Compile a sketch for a specific board.
+
+**Request**:
+
+```json
+{
+  "path": "demo_blink",
+  "fqbn": "arduino:avr:uno"
+}
+```
+
+**Response**:
+
+```json
+{
+  "success": true,
+  "fqbn": "arduino:avr:uno",
+  "sketch": "demo_blink",
+  "artifact": {
+    "name": "demo_blink.ino.hex",
+    "url": "/artifacts/demo-blink/demo_blink.ino.hex",
+    "size": 1234
+  },
+  "log": "Sketch uses 924 bytes..."
+}
+```
+
+#### POST `/api/restart`
+
+Restart the bridge server.
+
+**Response**:
+
+```json
+{
+  "success": true,
+  "message": "Server restarting..."
+}
+```
+
+---
+
+**Last Updated**: January 2025
 **Author**: TempeHS Arduino Development Team

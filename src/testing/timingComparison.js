@@ -19,6 +19,7 @@ import {
   PROTOCOL_TYPES,
   TESTABILITY,
 } from "./boardProtocolMap.js";
+import { BOSSA_RENESAS, STK500 } from "../config/boardProtocols.js";
 
 /**
  * Run timing simulation based on board's protocol
@@ -73,7 +74,7 @@ export async function runTimingSimulation({
     }
   }
 
-  const protocol = getProtocolForBoard(boardFqbn);
+  const protocol = await getProtocolForBoard(boardFqbn);
   log(`Board: ${boardFqbn}`);
   log(`Protocol: ${getProtocolDescription(protocol)}`);
   if (!strategyName) {
@@ -117,9 +118,12 @@ export async function runTimingSimulation({
     };
   }
 
-  // Set chunk size based on protocol
+  // Set chunk size based on protocol - use config values
   const effectiveChunkSize =
-    chunkSize || (protocol === PROTOCOL_TYPES.STK500 ? 128 : 2048);
+    chunkSize ||
+    (protocol === PROTOCOL_TYPES.STK500
+      ? STK500.memory.pageSize || 128
+      : BOSSA_RENESAS.memory.chunkSize || 4096);
   const chunkCount = Math.ceil(firmwareSize / effectiveChunkSize);
   log(`Firmware size: ${firmwareSize} bytes`);
   log(`Chunk size: ${effectiveChunkSize} bytes`);

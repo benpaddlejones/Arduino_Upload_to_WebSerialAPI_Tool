@@ -1,15 +1,66 @@
+/**
+ * @fileoverview Arduino Upload Validation UI
+ *
+ * Main entry point for the Arduino Upload to WebSerial API validation tool.
+ * Provides a browser-based interface for testing upload strategies against
+ * mock serial ports without requiring physical hardware.
+ *
+ * @module main
+ *
+ * Features:
+ * - Board selection from arduino-cli installed boards
+ * - Strategy selection for upload protocol testing
+ * - Command comparison between actual and expected sequences
+ * - Timing simulation for protocol verification
+ * - Board-only protocol capture for strategy development
+ * - Downloadable test reports
+ *
+ * @see {@link docs/TOOLS.md} for complete documentation
+ * @see {@link testing/commandComparison.js} for test harness
+ * @see {@link testing/timingComparison.js} for timing simulation
+ */
+
 import {
   runCommandComparison,
+  runBoardProtocolCapture,
   buildCommandReport,
+  runFullProtocolTest,
+  buildFullProtocolReport,
+  buildBinaryComparisonReport,
 } from "./testing/commandComparison.js";
 import {
   runTimingSimulation,
   buildTimingReport,
 } from "./testing/timingComparison.js";
 
-// Use relative URL so Vite proxy handles /api/* requests
+// =============================================================================
+// CONFIGURATION
+// =============================================================================
+
+/**
+ * Bridge server base URL.
+ * Uses Vite proxy for /api/* requests in development.
+ * @constant {string}
+ */
 const BRIDGE_BASE = import.meta.env.VITE_BRIDGE_URL ?? "";
 
+// =============================================================================
+// APPLICATION STATE
+// =============================================================================
+
+/**
+ * Application state object.
+ * @type {Object}
+ * @property {Array<{name: string, fqbn: string}>} boards - Available boards
+ * @property {Array<{name: string, file: string}>} strategies - Available strategies
+ * @property {string} selectedBoard - Selected board FQBN
+ * @property {string} selectedStrategy - Selected strategy name
+ * @property {boolean} loading - Loading state
+ * @property {string} status - Current status message
+ * @property {string} reportText - Generated report text
+ * @property {Object|null} latest - Latest test results
+ * @property {boolean} bridgeOnline - Bridge server online status
+ */
 const state = {
   boards: [],
   strategies: [],
@@ -21,6 +72,10 @@ const state = {
   latest: null,
   bridgeOnline: false,
 };
+
+// =============================================================================
+// DOM ELEMENTS
+// =============================================================================
 
 const app = document.getElementById("app");
 
@@ -116,6 +171,10 @@ logPre.className = "log";
 logPre.textContent = "No runs yet.";
 logCard.append(logHeader, logPre);
 
+// =============================================================================
+// INITIALIZATION
+// =============================================================================
+
 app.append(
   bridgeBanner,
   heading,
@@ -129,16 +188,34 @@ app.append(
 applyStyles();
 loadInitialData();
 
+// =============================================================================
+// DOM HELPER FUNCTIONS
+// =============================================================================
+
+/**
+ * Add a CSS class to an element.
+ * @param {HTMLElement} element - Target element
+ * @param {string} className - Class name to add
+ */
 function typeLabel(element, className) {
   element.classList.add(className);
 }
 
+/**
+ * Create a card container element.
+ * @returns {HTMLElement} Card element
+ */
 function createCard() {
   const card = document.createElement("section");
   card.className = "card";
   return card;
 }
 
+/**
+ * Create a form field with label.
+ * @param {string} labelText - Label text
+ * @returns {HTMLElement} Field wrapper element
+ */
 function createField(labelText) {
   const wrapper = document.createElement("label");
   wrapper.className = "field";
@@ -148,6 +225,14 @@ function createField(labelText) {
   return wrapper;
 }
 
+// =============================================================================
+// STYLES
+// =============================================================================
+
+/**
+ * Apply application CSS styles to the document.
+ * Creates a <style> element with all component styles.
+ */
 function applyStyles() {
   const style = document.createElement("style");
   style.textContent = `
@@ -271,6 +356,17 @@ function applyStyles() {
   document.head.append(style);
 }
 
+// =============================================================================
+// BRIDGE STATUS MANAGEMENT
+// =============================================================================
+
+/**
+ * Update bridge status banner visibility and content.
+ * @param {Object} options - Status options
+ * @param {boolean} options.online - Whether bridge is online
+ * @param {string} [options.message] - Status message
+ * @param {boolean} [options.busy] - Whether bridge is busy (restarting)
+ */
 function setBridgeStatus({ online, message = "", busy = false }) {
   state.bridgeOnline = online;
   if (online) {
@@ -289,6 +385,10 @@ function setBridgeStatus({ online, message = "", busy = false }) {
   restartBtn.disabled = busy;
 }
 
+/**
+ * Request bridge server restart via API.
+ * Reloads the page after successful restart.
+ */
 async function requestBridgeRestart() {
   setBridgeStatus({
     online: false,
@@ -318,12 +418,24 @@ async function requestBridgeRestart() {
   }
 }
 
+// =============================================================================
+// UI STATE MANAGEMENT
+// =============================================================================
+
+/**
+ * Update button enabled/disabled states based on current selection.
+ */
 function updateRunButton() {
   runBoardOnlyButton.disabled = !state.selectedBoard || state.loading;
   runButton.disabled =
     !state.selectedBoard || !state.selectedStrategy || state.loading;
 }
 
+/**
+ * Set status message and loading state.
+ * @param {string} message - Status message to display
+ * @param {boolean} [loading=false] - Whether app is in loading state
+ */
 function setStatus(message, loading = false) {
   state.status = message;
   state.loading = loading;
@@ -331,6 +443,14 @@ function setStatus(message, loading = false) {
   updateRunButton();
 }
 
+// =============================================================================
+// DATA LOADING
+// =============================================================================
+
+/**
+ * Load initial data from bridge server.
+ * Populates board and strategy selectors.
+ */
 async function loadInitialData() {
   setStatus("Loading boards and strategies...", true);
   try {
@@ -371,6 +491,11 @@ async function loadInitialData() {
   }
 }
 
+/**
+ * Populate a select element with options.
+ * @param {HTMLSelectElement} select - Select element to populate
+ * @param {Array<{value: string, label: string}>} items - Option items
+ */
 function populateSelect(select, items) {
   select.innerHTML = "";
   items.forEach((item) => {
@@ -381,6 +506,11 @@ function populateSelect(select, items) {
   });
 }
 
+/**
+ * Fetch available boards from bridge server.
+ * Deduplicates by FQBN and sorts alphabetically.
+ * @returns {Promise<Array<{name: string, fqbn: string}>>} Board list
+ */
 async function fetchBoards() {
   const response = await fetch(`${BRIDGE_BASE}/api/boards`);
   if (!response.ok) throw new Error("Bridge /api/boards request failed");
@@ -393,6 +523,10 @@ async function fetchBoards() {
   return Array.from(map.values()).sort((a, b) => a.name.localeCompare(b.name));
 }
 
+/**
+ * Fetch available strategies from bridge server.
+ * @returns {Promise<Array<{name: string, file: string}>>} Strategy list
+ */
 async function fetchStrategies() {
   const response = await fetch(`${BRIDGE_BASE}/api/strategies`);
   if (!response.ok) throw new Error("Bridge /api/strategies request failed");
@@ -403,6 +537,14 @@ async function fetchStrategies() {
   }));
 }
 
+// =============================================================================
+// TEST EXECUTION
+// =============================================================================
+
+/**
+ * Run board protocol capture without strategy comparison.
+ * Useful for developing new strategies by capturing protocol commands.
+ */
 async function runBoardProtocolOnly() {
   if (!state.selectedBoard) return;
   setStatus("Running board protocol capture...", true);
@@ -411,47 +553,96 @@ async function runBoardProtocolOnly() {
   logPre.textContent =
     "Capturing board protocol steps...\n\nThis runs the command harness WITHOUT comparing to a strategy.\nUse the output to create or refine a strategy file.\n\n";
 
-  // Run with board only, no strategy comparison
-  const commandResult = await runCommandComparison({
+  // Run board protocol capture (no strategy comparison)
+  const commandResult = await runBoardProtocolCapture({
     boardFqbn: state.selectedBoard,
-    strategyName: null, // No strategy - just capture board protocol
   });
 
   const timeStamp = new Date().toISOString();
 
   // Build a detailed protocol trace for strategy creation
-  const protocolSteps = [];
-  protocolSteps.push(`# Protocol Capture for ${state.selectedBoard}`);
-  protocolSteps.push(
-    `# Protocol: ${commandResult.protocolDescription || "Unknown"}`
+  const reportLines = [];
+  reportLines.push("═".repeat(70));
+  reportLines.push(`PROTOCOL CAPTURE REPORT`);
+  reportLines.push("═".repeat(70));
+  reportLines.push("");
+  reportLines.push(`Board:      ${state.selectedBoard}`);
+  reportLines.push(
+    `Protocol:   ${commandResult.protocolDescription || "Unknown"}`
   );
-  protocolSteps.push(`# Generated: ${timeStamp}`);
-  protocolSteps.push(
-    `# Use this to create/update a strategy in src/strategies/`
-  );
-  protocolSteps.push("");
-  protocolSteps.push("## Captured Command Sequence");
-  protocolSteps.push("");
+  reportLines.push(`Generated:  ${timeStamp}`);
+  reportLines.push(`Runtime:    ${commandResult.runtimeMs || 0} ms`);
+  reportLines.push(`Success:    ${commandResult.success ? "YES" : "NO"}`);
+  reportLines.push("");
 
-  if (commandResult.actual && commandResult.actual.length > 0) {
-    commandResult.actual.forEach((cmd, idx) => {
-      protocolSteps.push(`Step ${idx + 1}: ${cmd}`);
-    });
-  } else if (commandResult.logs && commandResult.logs.length > 0) {
-    commandResult.logs.forEach((entry, idx) => {
-      protocolSteps.push(`${idx + 1}. [${entry.level}] ${entry.message}`);
-    });
-  } else {
-    protocolSteps.push(
-      "No commands captured. Check board selection and try again."
-    );
+  // Show error if present
+  if (commandResult.error) {
+    reportLines.push("─".repeat(70));
+    reportLines.push("ERROR");
+    reportLines.push("─".repeat(70));
+    reportLines.push(commandResult.error);
+    reportLines.push("");
   }
 
-  protocolSteps.push("");
-  protocolSteps.push("## Raw Result");
-  protocolSteps.push(JSON.stringify(commandResult, null, 2));
+  // Show test parameters
+  if (commandResult.firmwareSize) {
+    reportLines.push("─".repeat(70));
+    reportLines.push("TEST PARAMETERS");
+    reportLines.push("─".repeat(70));
+    reportLines.push(
+      `Firmware size: ${commandResult.firmwareSize} bytes (${(
+        commandResult.firmwareSize / 1024
+      ).toFixed(1)} KB)`
+    );
+    reportLines.push(
+      `Chunk size:    ${commandResult.chunkSize || "N/A"} bytes`
+    );
+    reportLines.push("");
+  }
 
-  const report = protocolSteps.join("\n");
+  // Show execution log
+  if (commandResult.logs && commandResult.logs.length > 0) {
+    reportLines.push("─".repeat(70));
+    reportLines.push("EXECUTION LOG");
+    reportLines.push("─".repeat(70));
+    commandResult.logs.forEach((entry) => {
+      const ts = String(entry.timestamp).padStart(6, " ");
+      reportLines.push(
+        `[${ts}ms] [${entry.level.toUpperCase().padEnd(5)}] ${entry.message}`
+      );
+    });
+    reportLines.push("");
+  }
+
+  // Show captured commands
+  reportLines.push("─".repeat(70));
+  reportLines.push("CAPTURED PROTOCOL COMMANDS");
+  reportLines.push("─".repeat(70));
+
+  if (commandResult.actual && commandResult.actual.length > 0) {
+    reportLines.push(`Total commands: ${commandResult.actual.length}`);
+    reportLines.push("");
+    commandResult.actual.forEach((cmd, idx) => {
+      const num = String(idx + 1).padStart(3, "0");
+      reportLines.push(`[${num}] ${cmd}`);
+    });
+  } else {
+    reportLines.push("No commands captured.");
+    if (!commandResult.success) {
+      reportLines.push("");
+      reportLines.push("Possible reasons:");
+      reportLines.push("  - Board protocol not supported (no mock port)");
+      reportLines.push("  - Protocol simulation failed");
+      reportLines.push("  - Check the execution log above for details");
+    }
+  }
+
+  reportLines.push("");
+  reportLines.push("═".repeat(70));
+  reportLines.push("END OF REPORT");
+  reportLines.push("═".repeat(70));
+
+  const report = reportLines.join("\n");
 
   state.reportText = report;
   state.latest = {
@@ -460,19 +651,35 @@ async function runBoardProtocolOnly() {
     timeStamp,
     boardOnly: true,
   };
-  setStatus("Board protocol capture complete.");
+  setStatus(
+    commandResult.success
+      ? "Board protocol capture complete."
+      : "Board protocol capture failed."
+  );
   downloadButton.disabled = false;
 
   renderBoardOnlySummary(commandResult, timeStamp);
   logPre.textContent = report;
 }
 
+/**
+ * Render summary for board-only protocol capture.
+ * @param {Object} commandResult - Capture result object
+ * @param {string} timeStamp - ISO timestamp
+ */
 function renderBoardOnlySummary(commandResult, timeStamp) {
   summaryList.innerHTML = "";
 
   const capturedCount = commandResult.actual?.length || 0;
+  const success = commandResult.success;
 
   const rows = [
+    {
+      label: "Status",
+      value: success ? "✅ SUCCESS" : "❌ FAILED",
+      cls: success ? "pass" : "fail",
+      detail: commandResult.error || "Protocol simulation completed",
+    },
     {
       label: "Protocol",
       value: commandResult.protocolDescription || "Unknown",
@@ -480,14 +687,19 @@ function renderBoardOnlySummary(commandResult, timeStamp) {
       detail: `Board: ${state.selectedBoard}`,
     },
     {
-      label: "Commands captured",
+      label: "Commands Captured",
       value: capturedCount > 0 ? `${capturedCount} commands` : "None",
       cls: capturedCount > 0 ? "pass" : "fail",
-      detail: `Runtime ${commandResult.runtimeMs || 0} ms`,
+      detail:
+        capturedCount > 0
+          ? `${(commandResult.firmwareSize / 1024).toFixed(1)} KB firmware, ${
+              commandResult.chunkSize
+            } byte chunks`
+          : "Check logs for details",
     },
     {
-      label: "Board",
-      value: state.selectedBoard,
+      label: "Runtime",
+      value: `${commandResult.runtimeMs || 0} ms`,
       cls: "info",
       detail: timeStamp,
     },
@@ -508,6 +720,10 @@ function renderBoardOnlySummary(commandResult, timeStamp) {
   });
 }
 
+/**
+ * Run full command and timing comparison tests.
+ * Compares board protocol against selected strategy.
+ */
 async function runComparisons() {
   if (!state.selectedBoard || !state.selectedStrategy) return;
   setStatus("Running command comparison...", true);
@@ -528,6 +744,27 @@ async function runComparisons() {
   });
   const timingReport = buildTimingReport(timingResult);
 
+  // Run binary data comparison (BOSSA protocol only)
+  setStatus("Running binary data comparison...", true);
+  let binaryResult = null;
+  let binaryReport = "";
+  try {
+    const fullResult = await runFullProtocolTest({
+      boardFqbn: state.selectedBoard,
+      strategyName: state.selectedStrategy,
+      firmwareSize: 8192, // Test with 8KB firmware (2 chunks at 4096)
+    });
+    binaryResult = fullResult.binaryComparison;
+    binaryReport = buildBinaryComparisonReport(binaryResult);
+  } catch (err) {
+    binaryResult = {
+      supported: false,
+      match: null,
+      error: err.message,
+    };
+    binaryReport = `=== BINARY DATA COMPARISON ===\n\nError: ${err.message}\n`;
+  }
+
   const timeStamp = new Date().toISOString();
   const combinedReport = [
     `Board: ${state.selectedBoard}`,
@@ -535,11 +772,14 @@ async function runComparisons() {
     `Generated: ${timeStamp}`,
     "",
     commandReport,
+    "",
+    binaryReport,
+    "",
     timingReport,
   ].join("\n");
 
   state.reportText = combinedReport;
-  state.latest = { commandResult, timingResult, timeStamp };
+  state.latest = { commandResult, timingResult, binaryResult, timeStamp };
   setStatus("Comparison complete.");
   downloadButton.disabled = false;
 
@@ -547,6 +787,14 @@ async function runComparisons() {
   logPre.textContent = combinedReport;
 }
 
+// =============================================================================
+// SUMMARY RENDERING
+// =============================================================================
+
+/**
+ * Render comparison test summary in the UI.
+ * Shows testability, command comparison, and timing results.
+ */
 function renderSummary() {
   summaryList.innerHTML = "";
   if (!state.latest) {
@@ -608,6 +856,32 @@ function renderSummary() {
     });
   }
 
+  // Binary data comparison
+  const { binaryResult } = state.latest;
+  if (binaryResult) {
+    if (!binaryResult.supported) {
+      rows.push({
+        label: "Binary data comparison",
+        value: "NOT SUPPORTED",
+        cls: "info",
+        detail:
+          binaryResult.error ||
+          binaryResult.reason ||
+          "Protocol does not support binary verification",
+      });
+    } else {
+      const binaryMatch = binaryResult.match === true;
+      rows.push({
+        label: "Binary data comparison",
+        value: binaryMatch ? "PASS" : "FAIL",
+        cls: binaryMatch ? "pass" : "fail",
+        detail: binaryMatch
+          ? `${binaryResult.totalReceivedBytes} bytes verified (${binaryResult.receivedChunks} chunks)`
+          : `${binaryResult.mismatches?.length || 0} chunk mismatches`,
+      });
+    }
+  }
+
   // Timing simulation - check its testability too
   const timingTestable = timingResult.testable !== false;
   if (!timingTestable) {
@@ -649,6 +923,14 @@ function renderSummary() {
   });
 }
 
+// =============================================================================
+// REPORT DOWNLOAD
+// =============================================================================
+
+/**
+ * Download the current report as a text file.
+ * Generates filename from board, strategy, and timestamp.
+ */
 function downloadReport() {
   if (!state.reportText) return;
   const timestamp = state.latest?.timeStamp ?? new Date().toISOString();

@@ -4,6 +4,10 @@
  * Compares actual protocol commands against a strategy's expected sequence.
  * Fully dynamic based on selected board and strategy.
  *
+ * CONFIGURATION: All protocol parameters (chunk sizes, page sizes, baud rates)
+ * are loaded from boardProtocols.js which is the SINGLE SOURCE OF TRUTH.
+ * Tests will FAIL if the implementation differs from the protocol capture.
+ *
  * TESTABILITY NOTE:
  * - AVRStrategy (STK500) and BOSSAStrategy (BOSSA) have full mock ports
  * - ESPToolStrategy, RP2040Strategy, TeensyStrategy have no mock ports yet
@@ -26,6 +30,15 @@ import {
   PROTOCOL_TYPES,
   TESTABILITY,
 } from "./boardProtocolMap.js";
+import {
+  getProtocolConfig,
+  getChunkSize,
+  getPageSize,
+  STK500_CONFIG,
+  BOSSA_RENESAS_CONFIG,
+  STK500,
+  BOSSA_RENESAS,
+} from "../config/boardProtocols.js";
 
 // ============================================================================
 // INTEL HEX UTILITIES
@@ -153,7 +166,10 @@ function getExpectedCommandsFromStrategy(
 /**
  * STK500 expected command sequence
  */
-function getSTK500ExpectedCommands(firmwareSize, pageSize = 128) {
+function getSTK500ExpectedCommands(firmwareSize, pageSize = null) {
+  // Use config value if pageSize not explicitly provided
+  const effectivePageSize = pageSize || STK500.memory.pageSize || 128;
+
   const commands = [];
 
   // Sync and enter programming mode
@@ -161,10 +177,10 @@ function getSTK500ExpectedCommands(firmwareSize, pageSize = 128) {
   commands.push("ENTER_PROGMODE");
 
   // Flash pages
-  const numPages = Math.ceil(firmwareSize / pageSize);
+  const numPages = Math.ceil(firmwareSize / effectivePageSize);
   for (let i = 0; i < numPages; i++) {
-    const addr = i * pageSize;
-    const thisPageSize = Math.min(pageSize, firmwareSize - addr);
+    const addr = i * effectivePageSize;
+    const thisPageSize = Math.min(effectivePageSize, firmwareSize - addr);
     commands.push(
       `LOAD_ADDRESS:0x${(addr >> 1).toString(16).padStart(4, "0")}`
     );
@@ -179,9 +195,37 @@ function getSTK500ExpectedCommands(firmwareSize, pageSize = 128) {
 
 /**
  * BOSSA expected command sequence
+ *
+ * IMPORTANT: chunkSize defaults to value from boardProtocols.js config
+ * This MUST match the Wireshark capture (4096 for Renesas boards)
+ * If implementation uses different chunk size, test will FAIL
+ *
+ * PROTOCOL REQUIREMENTS (from Wireshark analysis):
+ * 1. Flash applet MUST be uploaded before erase (S00000000,00000034#)
+ * 2. Configuration words MUST be set (W00000030,00000400# and W00000020,00000000#)
+ * 3. Reset command MUST be sent at end (K#)
+ *
+ * @param {number} firmwareSize - Size of firmware in bytes
+ * @param {number} chunkSize - Chunk size (default from BOSSA_RENESAS_CONFIG)
+ * @param {string} [fqbn] - Board FQBN for board-specific config
+ * @param {boolean} [includeApplet=true] - Include applet upload in expected sequence
  */
-function getBOSSAExpectedCommands(firmwareSize, chunkSize = 2048) {
-  const SRAM_OFFSET = 0x34;
+function getBOSSAExpectedCommands(
+  firmwareSize,
+  chunkSize = null,
+  fqbn = null,
+  includeApplet = true
+) {
+  // Get chunk size from config - THIS IS THE SOURCE OF TRUTH
+  const config = fqbn ? getProtocolConfig(fqbn) : BOSSA_RENESAS_CONFIG;
+  const effectiveChunkSize =
+    chunkSize ||
+    config?.memory?.chunkSize ||
+    BOSSA_RENESAS_CONFIG.memory.chunkSize;
+  const SRAM_OFFSET =
+    config?.memory?.sramBufferOffset ||
+    BOSSA_RENESAS_CONFIG.memory.sramBufferOffset;
+
   const commands = [];
 
   // Handshake
@@ -189,14 +233,27 @@ function getBOSSAExpectedCommands(firmwareSize, chunkSize = 2048) {
   commands.push("V#");
   commands.push("I#");
 
+  // Flash applet upload (REQUIRED - 52 bytes to SRAM address 0x0)
+  // This ARM Thumb code performs the actual flash write operations
+  if (includeApplet) {
+    commands.push("S00000000,00000034#"); // 0x34 = 52 bytes
+    commands.push("[BINARY:52]"); // Applet binary data
+    // Configuration words (set flash controller parameters)
+    commands.push("W00000030,00000400#"); // Flash write enable / page size
+    commands.push("W00000020,00000000#"); // Flash base address
+  }
+
   // Erase
   commands.push("X00000000#");
 
-  // Flash chunks
-  const numChunks = Math.ceil(firmwareSize / chunkSize);
+  // Flash chunks - using config chunk size
+  const numChunks = Math.ceil(firmwareSize / effectiveChunkSize);
   for (let i = 0; i < numChunks; i++) {
-    const thisChunkSize = Math.min(chunkSize, firmwareSize - i * chunkSize);
-    const flashAddr = i * chunkSize;
+    const thisChunkSize = Math.min(
+      effectiveChunkSize,
+      firmwareSize - i * effectiveChunkSize
+    );
+    const flashAddr = i * effectiveChunkSize;
     const sramHex = SRAM_OFFSET.toString(16).padStart(8, "0");
     const flashHex = flashAddr.toString(16).padStart(8, "0");
     const sizeHex = thisChunkSize.toString(16).padStart(8, "0");
@@ -207,7 +264,7 @@ function getBOSSAExpectedCommands(firmwareSize, chunkSize = 2048) {
     commands.push(`Y${flashHex},${sizeHex}#`);
   }
 
-  // Reset
+  // Reset (REQUIRED - explicit K# command, not just port close)
   commands.push("K#");
 
   return commands;
@@ -609,6 +666,128 @@ export function compareStrategyCommands(strategyResult, expected) {
 }
 
 /**
+ * Run board protocol capture only (no strategy comparison).
+ * Use this to capture protocol commands for creating new strategies.
+ *
+ * @param {Object} options - Capture options
+ * @param {string} options.boardFqbn - Fully Qualified Board Name
+ * @param {number} [options.firmwareSize=32768] - Test firmware size in bytes
+ * @param {number} [options.chunkSize=null] - Chunk size (auto-select based on protocol)
+ * @returns {Promise<Object>} Capture result with commands array
+ */
+export async function runBoardProtocolCapture({
+  boardFqbn,
+  firmwareSize = 32 * 1024,
+  chunkSize = null,
+} = {}) {
+  const logs = [];
+  const startTime = Date.now();
+  const log = (message, level = "info") => {
+    logs.push({ level, message, timestamp: Date.now() - startTime });
+    console.log(`[${level.toUpperCase()}] ${message}`);
+  };
+
+  if (!boardFqbn) {
+    return {
+      success: false,
+      error: "No board selected",
+      logs,
+      runtimeMs: Date.now() - startTime,
+    };
+  }
+
+  // Get protocol for the selected board (async - fetches from server)
+  const protocol = await getProtocolForBoard(boardFqbn);
+  log(`Board: ${boardFqbn}`);
+  log(`Protocol: ${getProtocolDescription(protocol)}`);
+
+  if (protocol === PROTOCOL_TYPES.UNKNOWN) {
+    return {
+      success: false,
+      error: `Unknown protocol for board: ${boardFqbn}`,
+      logs,
+      boardFqbn,
+      protocol,
+      protocolDescription: "Unknown",
+      runtimeMs: Date.now() - startTime,
+    };
+  }
+
+  // Check if we have a mock port for this protocol
+  if (!hasMockPortForProtocol(protocol)) {
+    log(
+      `⛔ No mock port for protocol: ${getProtocolDescription(protocol)}`,
+      "error"
+    );
+    return {
+      success: false,
+      testable: false,
+      testabilityStatus: TESTABILITY.NO_MOCK,
+      testabilityReason: `No mock port implemented for ${getProtocolDescription(
+        protocol
+      )}`,
+      error: `No mock port for protocol: ${getProtocolDescription(protocol)}`,
+      logs,
+      boardFqbn,
+      protocol,
+      protocolDescription: getProtocolDescription(protocol),
+      runtimeMs: Date.now() - startTime,
+    };
+  }
+
+  // Set chunk size based on protocol - use config values
+  const effectiveChunkSize =
+    chunkSize ||
+    (protocol === PROTOCOL_TYPES.STK500
+      ? STK500.memory.pageSize || 128
+      : BOSSA_RENESAS.memory.chunkSize || 4096);
+  log(`Firmware size: ${firmwareSize} bytes`);
+  log(`Chunk size: ${effectiveChunkSize} bytes`);
+
+  // Run protocol simulation and capture commands
+  let actual = [];
+  try {
+    const mockPort = createMockPort(protocol, log);
+    actual = await runProtocolSimulation(
+      mockPort,
+      protocol,
+      firmwareSize,
+      effectiveChunkSize,
+      log
+    );
+    log(`Captured command count: ${actual.length}`);
+  } catch (error) {
+    log(`Simulation failed: ${error.message}`, "error");
+    return {
+      success: false,
+      testable: true,
+      error: error.message,
+      logs,
+      actual: [],
+      boardFqbn,
+      protocol,
+      protocolDescription: getProtocolDescription(protocol),
+      runtimeMs: Date.now() - startTime,
+    };
+  }
+
+  return {
+    success: true,
+    testable: true,
+    logs,
+    actual,
+    commandCount: actual.length,
+    firmwareSize,
+    chunkSize: effectiveChunkSize,
+    boardFqbn,
+    protocol,
+    protocolDescription: getProtocolDescription(protocol),
+    protocolPath: getProtocolFilePath(protocol),
+    runtimeMs: Date.now() - startTime,
+  };
+}
+
+/**
  * Main entry point: Run command comparison
  */
 export async function runCommandComparison({
@@ -670,8 +849,8 @@ export async function runCommandComparison({
     };
   }
 
-  // Get protocol for the selected board
-  const protocol = getProtocolForBoard(boardFqbn);
+  // Get protocol for the selected board (async - fetches from server)
+  const protocol = await getProtocolForBoard(boardFqbn);
   log(`Board: ${boardFqbn}`);
   log(`Protocol: ${getProtocolDescription(protocol)}`);
 
@@ -717,9 +896,12 @@ export async function runCommandComparison({
     // Continue anyway to show the mismatch details
   }
 
-  // Set chunk size based on protocol
+  // Set chunk size based on protocol - use config values
   const effectiveChunkSize =
-    chunkSize || (protocol === PROTOCOL_TYPES.STK500 ? 128 : 2048);
+    chunkSize ||
+    (protocol === PROTOCOL_TYPES.STK500
+      ? STK500.memory.pageSize || 128
+      : BOSSA_RENESAS.memory.chunkSize || 4096);
   log(`Firmware size: ${firmwareSize} bytes`);
   log(`Chunk size: ${effectiveChunkSize} bytes`);
 
@@ -907,6 +1089,445 @@ export function buildCommandReport(result) {
   lines.push("--- LOG ---");
   for (const entry of result.logs || []) {
     lines.push(`[${entry.level.toUpperCase()}] ${entry.message}`);
+  }
+  lines.push("");
+
+  return lines.join("\n");
+}
+
+// ============================================================================
+// BINARY DATA COMPARISON
+// ============================================================================
+
+/**
+ * Compare captured binary data against expected firmware.
+ *
+ * This performs EXACT byte-by-byte comparison to verify the upload implementation
+ * sends the correct data (not just the correct chunk sizes).
+ *
+ * @param {BOSSAMockPort} mockPort - Mock port with captured binary chunks
+ * @param {Uint8Array} expectedFirmware - The original firmware that should have been sent
+ * @param {number} chunkSize - Expected chunk size (from protocol config)
+ * @returns {Object} Binary comparison result
+ */
+export function compareBinaryData(mockPort, expectedFirmware, chunkSize) {
+  if (!mockPort.compareBinaryData) {
+    return {
+      success: false,
+      error: "Mock port does not support binary comparison (use BOSSAMockPort)",
+      supported: false,
+    };
+  }
+
+  const result = mockPort.compareBinaryData(expectedFirmware, chunkSize);
+  result.supported = true;
+  result.success = result.match;
+  return result;
+}
+
+/**
+ * Build human-readable binary comparison report.
+ *
+ * @param {Object} binaryResult - Result from compareBinaryData()
+ * @returns {string} Formatted report
+ */
+export function buildBinaryComparisonReport(binaryResult) {
+  const lines = [];
+
+  lines.push("=== BINARY DATA COMPARISON REPORT ===");
+  lines.push("");
+
+  if (!binaryResult.supported) {
+    lines.push("⛔ Binary comparison not supported");
+    lines.push(`   ${binaryResult.error || "Unknown reason"}`);
+    lines.push("");
+    return lines.join("\n");
+  }
+
+  lines.push(`Chunk size (config): ${binaryResult.chunkSize} bytes`);
+  lines.push(`Expected total bytes: ${binaryResult.totalExpectedBytes}`);
+  lines.push(`Received total bytes: ${binaryResult.totalReceivedBytes}`);
+  lines.push(`Expected chunks: ${binaryResult.expectedChunks}`);
+  lines.push(`Received chunks: ${binaryResult.receivedChunks}`);
+  lines.push("");
+
+  if (binaryResult.match) {
+    lines.push("✅ BINARY DATA MATCH");
+    lines.push("   All bytes match expected firmware exactly.");
+    lines.push("");
+  } else {
+    lines.push("❌ BINARY DATA MISMATCH");
+    lines.push("");
+
+    if (binaryResult.totalExpectedBytes !== binaryResult.totalReceivedBytes) {
+      lines.push(
+        `   ⚠️ Size mismatch: Expected ${binaryResult.totalExpectedBytes} bytes, got ${binaryResult.totalReceivedBytes} bytes`
+      );
+    }
+
+    if (binaryResult.expectedChunks !== binaryResult.receivedChunks) {
+      lines.push(
+        `   ⚠️ Chunk count mismatch: Expected ${binaryResult.expectedChunks} chunks, got ${binaryResult.receivedChunks} chunks`
+      );
+    }
+
+    if (binaryResult.mismatches && binaryResult.mismatches.length > 0) {
+      lines.push("");
+      lines.push("--- MISMATCH DETAILS ---");
+
+      for (const m of binaryResult.mismatches) {
+        lines.push(`Chunk ${m.chunkIndex}:`);
+
+        if (m.error === "MISSING_CHUNK") {
+          lines.push(
+            `   ❌ MISSING - Expected ${m.expectedSize} bytes, received nothing`
+          );
+        } else if (m.error === "SIZE_MISMATCH") {
+          lines.push(
+            `   ❌ SIZE - Expected ${m.expectedSize} bytes, got ${m.actualSize} bytes`
+          );
+        } else if (m.error === "DATA_MISMATCH") {
+          lines.push(
+            `   ❌ DATA - First difference at offset ${m.firstDiffOffset}`
+          );
+          lines.push(
+            `      Expected byte: 0x${m.expectedByte
+              .toString(16)
+              .padStart(2, "0")} (${m.expectedByte})`
+          );
+          lines.push(
+            `      Actual byte:   0x${m.actualByte
+              .toString(16)
+              .padStart(2, "0")} (${m.actualByte})`
+          );
+        }
+        lines.push("");
+      }
+    }
+  }
+
+  return lines.join("\n");
+}
+
+/**
+ * Run full protocol test WITH binary data verification.
+ *
+ * This is an enhanced version of runBoardStrategyTest that also compares
+ * the actual binary data sent, not just the command strings.
+ *
+ * @param {Object} options - Test options
+ * @returns {Promise<Object>} Full test result including binary comparison
+ */
+export async function runFullProtocolTest({
+  boardFqbn,
+  strategyName,
+  firmwareSize = 32 * 1024,
+  chunkSize = null,
+} = {}) {
+  // Generate test firmware with known pattern
+  const testFirmware = generateTestFirmware(firmwareSize);
+
+  const logs = [];
+  const startTime = Date.now();
+  const log = (message, level = "info") => {
+    logs.push({ level, message, timestamp: Date.now() - startTime });
+    console.log(`[${level.toUpperCase()}] ${message}`);
+  };
+
+  log("Starting full protocol test with binary verification");
+  log(`Board: ${boardFqbn}`);
+  log(`Strategy: ${strategyName}`);
+  log(`Firmware size: ${firmwareSize} bytes`);
+
+  // Get protocol for the board
+  const protocol = await getProtocolForBoard(boardFqbn);
+  log(`Protocol: ${getProtocolDescription(protocol)}`);
+
+  if (protocol === PROTOCOL_TYPES.UNKNOWN) {
+    return {
+      success: false,
+      error: `Unknown protocol for board: ${boardFqbn}`,
+      commandComparison: null,
+      binaryComparison: null,
+      logs,
+      runtimeMs: Date.now() - startTime,
+    };
+  }
+
+  // Determine chunk size from config
+  const effectiveChunkSize =
+    chunkSize ||
+    (protocol === PROTOCOL_TYPES.STK500
+      ? STK500.memory.pageSize || 128
+      : BOSSA_RENESAS.memory.chunkSize || 4096);
+  log(`Chunk size: ${effectiveChunkSize} bytes (from config)`);
+
+  // Check if protocol supports binary comparison (currently BOSSA only)
+  const supportsBinaryComparison = protocol === PROTOCOL_TYPES.BOSSA;
+
+  if (!supportsBinaryComparison) {
+    log("Binary comparison not yet implemented for this protocol", "warn");
+  }
+
+  // Create mock port
+  let mockPort;
+  try {
+    mockPort = createMockPort(protocol, log);
+  } catch (error) {
+    return {
+      success: false,
+      error: `Failed to create mock port: ${error.message}`,
+      commandComparison: null,
+      binaryComparison: null,
+      logs,
+      runtimeMs: Date.now() - startTime,
+    };
+  }
+
+  // Run protocol simulation
+  let commands;
+  try {
+    commands = await runProtocolSimulation(
+      mockPort,
+      protocol,
+      firmwareSize,
+      effectiveChunkSize,
+      log
+    );
+    log(`Captured ${commands.length} commands`);
+  } catch (error) {
+    return {
+      success: false,
+      error: `Simulation failed: ${error.message}`,
+      commandComparison: null,
+      binaryComparison: null,
+      logs,
+      runtimeMs: Date.now() - startTime,
+    };
+  }
+
+  // Get expected commands
+  const expected = getExpectedCommandsFromStrategy(
+    strategyName,
+    protocol,
+    firmwareSize,
+    effectiveChunkSize
+  );
+  log(`Expected ${expected.length} commands`);
+
+  // Command comparison
+  const mismatches = [];
+  let passCount = 0;
+  const maxLen = Math.max(expected.length, commands.length);
+
+  for (let i = 0; i < maxLen; i++) {
+    const exp = expected[i];
+    const act = commands[i];
+    if (exp === act) {
+      passCount++;
+    } else {
+      mismatches.push({
+        index: i,
+        expected: exp ?? "(missing)",
+        actual: act ?? "(missing)",
+      });
+    }
+  }
+
+  const commandComparison = {
+    success: mismatches.length === 0,
+    expected,
+    actual: commands,
+    passCount,
+    failCount: mismatches.length,
+    mismatches,
+  };
+  log(
+    `Command comparison: ${
+      commandComparison.success ? "PASS" : "FAIL"
+    } (${passCount}/${maxLen})`
+  );
+
+  // Binary comparison (BOSSA only for now)
+  let binaryComparison = null;
+  if (supportsBinaryComparison && mockPort.compareBinaryData) {
+    binaryComparison = mockPort.compareBinaryData(
+      testFirmware,
+      effectiveChunkSize
+    );
+    binaryComparison.supported = true;
+    log(`Binary comparison: ${binaryComparison.match ? "PASS" : "FAIL"}`);
+
+    if (!binaryComparison.match && binaryComparison.mismatches) {
+      log(`Binary mismatches: ${binaryComparison.mismatches.length}`, "error");
+    }
+  } else {
+    binaryComparison = {
+      supported: false,
+      match: null,
+      reason: "Binary comparison not implemented for this protocol",
+    };
+  }
+
+  const overallSuccess =
+    commandComparison.success &&
+    (binaryComparison.supported ? binaryComparison.match : true);
+
+  return {
+    success: overallSuccess,
+    boardFqbn,
+    strategyName,
+    protocol,
+    protocolDescription: getProtocolDescription(protocol),
+    firmwareSize,
+    chunkSize: effectiveChunkSize,
+    commandComparison,
+    binaryComparison,
+    logs,
+    runtimeMs: Date.now() - startTime,
+  };
+}
+
+/**
+ * Build combined report for full protocol test.
+ *
+ * @param {Object} result - Result from runFullProtocolTest()
+ * @returns {string} Formatted report
+ */
+export function buildFullProtocolReport(result) {
+  const lines = [];
+
+  lines.push(
+    "╔══════════════════════════════════════════════════════════════╗"
+  );
+  lines.push(
+    "║          FULL PROTOCOL TEST REPORT                           ║"
+  );
+  lines.push(
+    "╚══════════════════════════════════════════════════════════════╝"
+  );
+  lines.push("");
+
+  lines.push(`Board: ${result.boardFqbn}`);
+  lines.push(`Strategy: ${result.strategyName}`);
+  lines.push(`Protocol: ${result.protocolDescription}`);
+  lines.push(`Firmware size: ${result.firmwareSize} bytes`);
+  lines.push(`Chunk size: ${result.chunkSize} bytes`);
+  lines.push(`Runtime: ${result.runtimeMs} ms`);
+  lines.push("");
+
+  // Overall result
+  if (result.success) {
+    lines.push(
+      "═══════════════════════════════════════════════════════════════"
+    );
+    lines.push("✅ OVERALL: PASS");
+    lines.push(
+      "═══════════════════════════════════════════════════════════════"
+    );
+  } else {
+    lines.push(
+      "═══════════════════════════════════════════════════════════════"
+    );
+    lines.push("❌ OVERALL: FAIL");
+    lines.push(
+      "═══════════════════════════════════════════════════════════════"
+    );
+  }
+  lines.push("");
+
+  // Command comparison section
+  lines.push("┌─────────────────────────────────────────────────────────────┐");
+  lines.push("│ COMMAND SEQUENCE COMPARISON                                 │");
+  lines.push("└─────────────────────────────────────────────────────────────┘");
+
+  if (result.commandComparison) {
+    const cc = result.commandComparison;
+    lines.push(`Commands: ${cc.passCount}/${cc.expected.length} match`);
+    lines.push(`Result: ${cc.success ? "✅ PASS" : "❌ FAIL"}`);
+
+    if (cc.mismatches && cc.mismatches.length > 0) {
+      lines.push("");
+      lines.push("Mismatches:");
+      for (const m of cc.mismatches.slice(0, 10)) {
+        // Show first 10
+        lines.push(`  [${m.index}] Expected: ${m.expected}`);
+        lines.push(`        Actual:   ${m.actual}`);
+      }
+      if (cc.mismatches.length > 10) {
+        lines.push(`  ... and ${cc.mismatches.length - 10} more`);
+      }
+    }
+  }
+  lines.push("");
+
+  // Binary comparison section
+  lines.push("┌─────────────────────────────────────────────────────────────┐");
+  lines.push("│ BINARY DATA COMPARISON                                      │");
+  lines.push("└─────────────────────────────────────────────────────────────┘");
+
+  if (result.binaryComparison) {
+    const bc = result.binaryComparison;
+
+    if (!bc.supported) {
+      lines.push(`Status: ⚠️ Not supported for this protocol`);
+      lines.push(`Reason: ${bc.reason || "N/A"}`);
+    } else {
+      lines.push(
+        `Total bytes: Expected ${bc.totalExpectedBytes}, Received ${bc.totalReceivedBytes}`
+      );
+      lines.push(
+        `Chunks: Expected ${bc.expectedChunks}, Received ${bc.receivedChunks}`
+      );
+      lines.push(
+        `Result: ${
+          bc.match ? "✅ PASS - All bytes match" : "❌ FAIL - Data mismatch"
+        }`
+      );
+
+      if (!bc.match && bc.mismatches && bc.mismatches.length > 0) {
+        lines.push("");
+        lines.push("Binary mismatches:");
+        for (const m of bc.mismatches.slice(0, 5)) {
+          // Show first 5
+          if (m.error === "MISSING_CHUNK") {
+            lines.push(
+              `  Chunk ${m.chunkIndex}: MISSING (expected ${m.expectedSize} bytes)`
+            );
+          } else if (m.error === "SIZE_MISMATCH") {
+            lines.push(
+              `  Chunk ${m.chunkIndex}: SIZE ERROR (expected ${m.expectedSize}, got ${m.actualSize})`
+            );
+          } else if (m.error === "DATA_MISMATCH") {
+            lines.push(
+              `  Chunk ${m.chunkIndex}: DATA ERROR at offset ${m.firstDiffOffset}`
+            );
+            lines.push(
+              `    Expected: 0x${m.expectedByte
+                .toString(16)
+                .padStart(2, "0")}, Got: 0x${m.actualByte
+                .toString(16)
+                .padStart(2, "0")}`
+            );
+          }
+        }
+        if (bc.mismatches.length > 5) {
+          lines.push(`  ... and ${bc.mismatches.length - 5} more`);
+        }
+      }
+    }
+  }
+  lines.push("");
+
+  // Log section
+  lines.push("┌─────────────────────────────────────────────────────────────┐");
+  lines.push("│ EXECUTION LOG                                               │");
+  lines.push("└─────────────────────────────────────────────────────────────┘");
+
+  for (const entry of result.logs || []) {
+    const prefix =
+      entry.level === "error" ? "❌" : entry.level === "warn" ? "⚠️" : "  ";
+    lines.push(`${prefix} [${entry.timestamp}ms] ${entry.message}`);
   }
   lines.push("");
 

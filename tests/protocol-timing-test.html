@@ -8,76 +8,67 @@
       * {
         box-sizing: border-box;
       }
-      <script type="module">
-        import {
-          runTimingSimulation,
-          buildTimingReport,
-        } from "../src/testing/timingComparison.js";
-
-        function escapeHtml(str) {
-          return String(str)
-            .replace(/&/g, "&amp;")
-            .replace(/</g, "&lt;")
-            .replace(/>/g, "&gt;");
-        }
-
-        function renderReport(reportText) {
-          const output = document.getElementById("output");
-          output.innerHTML = reportText
-            .split("\n")
-            .map((line) => {
-              if (line.includes("ERROR") || line.includes("FAIL")) {
-                return `<span class="fail">${escapeHtml(line)}</span>`;
-              }
-              if (line.includes("success") || line.includes("Runtime")) {
-                return `<span class="info">${escapeHtml(line)}</span>`;
-              }
-              if (line.includes("Chunk")) {
-                return `<span class="pass">${escapeHtml(line)}</span>`;
-              }
-              return escapeHtml(line);
-            })
-            .join("\n");
-        }
-
-        async function executeTiming(sizeKB) {
-          const firmwareSize = sizeKB * 1024;
-          const progressText = document.getElementById("progressText");
-          const progressBar = document.getElementById("progressBar");
-          const output = document.getElementById("output");
-          const buttons = Array.from(
-            document.querySelectorAll(".controls button")
-          );
-
-          buttons.forEach((btn) => (btn.disabled = true));
-          output.textContent = `Running timing simulation for ${sizeKB}KB...`;
-          progressBar.style.width = "15%";
-          progressText.textContent = "Handshake & erase";
-
-          try {
-            const result = await runTimingSimulation({ firmwareSize });
-            progressBar.style.width = "100%";
-            progressText.textContent = result.success
-              ? "Timing completed"
-              : "Timing failed";
-
-            const report = buildTimingReport(result);
-            renderReport(report);
-          } catch (error) {
-            output.innerHTML = `<span class="fail">${escapeHtml(
-              error.message
-            )}</span>`;
-            progressBar.style.width = "0%";
-            progressText.textContent = "Timing failed";
-          } finally {
-            buttons.forEach((btn) => (btn.disabled = false));
-          }
-        }
-
-        window.runTimingTest = async function (sizeKB = 63) {
-          await executeTiming(sizeKB);
-        };
-      </script>
+      body {
+        font-family: "Consolas", "Monaco", monospace;
+        margin: 0;
+        padding: 20px;
+        background: #1e1e2e;
+        color: #cdd6f4;
+      }
+      h1 {
+        color: #89b4fa;
+        margin-bottom: 5px;
+      }
+      .subtitle {
+        color: #a6adc8;
+        margin-bottom: 20px;
+        font-size: 14px;
+      }
+      .controls {
+        background: #313244;
+        padding: 15px;
+        border-radius: 8px;
+        margin-bottom: 20px;
+      }
+      button {
+        background: #89b4fa;
+        color: #1e1e2e;
+        border: none;
+        padding: 10px 20px;
+        border-radius: 4px;
+        cursor: pointer;
+        font-weight: bold;
+        margin-right: 10px;
+      }
+      button:hover {
+        background: #b4befe;
+      }
+      button:disabled {
+        background: #585b70;
+        cursor: not-allowed;
+      }
+      #output {
+        background: #11111b;
+        padding: 15px;
+        border-radius: 8px;
+        white-space: pre-wrap;
+        font-size: 11px;
+        max-height: 700px;
+        overflow-y: auto;
+      }
+      .pass {
+        color: #a6e3a1;
+      }
+      .fail {
+        color: #f38ba8;
+      }
+      .warn {
+        color: #f9e2af;
+      }
+      .info {
+        color: #89b4fa;
+      }
+      .time {
         color: #fab387;
       }
       .header {
@@ -134,10 +125,37 @@
     </div>
 
     <script type="module">
-      import {
-        runTimingSimulation,
-        buildTimingReport,
-      } from "../src/testing/timingComparison.js";
+      import { Bossa } from "../src/client/services/protocols/Bossa.js";
+      import { BOSSA_RENESAS } from "../src/client/config/boardProtocols.js";
+
+      let startTime = 0;
+
+      function timestamp() {
+        const elapsed = Date.now() - startTime;
+        const sec = Math.floor(elapsed / 1000);
+        const ms = elapsed % 1000;
+        return `[${String(sec).padStart(3)}.${String(ms).padStart(3, "0")}]`;
+      }
+
+      function log(msg, cls = "") {
+        const el = document.getElementById("output");
+        const ts = startTime ? timestamp() : "[-----]";
+        if (cls) {
+          el.innerHTML += `<span class="time">${ts}</span> <span class="${cls}">${escapeHtml(
+            msg
+          )}</span>\n`;
+        } else {
+          el.innerHTML += `<span class="time">${ts}</span> ${escapeHtml(
+            msg
+          )}\n`;
+        }
+        el.scrollTop = el.scrollHeight;
+      }
+
+      function progress(pct, text) {
+        document.getElementById("progressBar").style.width = pct + "%";
+        document.getElementById("progressText").textContent = text;
+      }
 
       function escapeHtml(str) {
         return String(str)
@@ -146,53 +164,241 @@
           .replace(/>/g, "&gt;");
       }
 
-      function renderReport(reportText) {
-        const output = document.getElementById("output");
-        output.innerHTML = reportText
-          .split("\n")
-          .map((line) => {
-            if (line.includes("ERROR") || line.includes("FAIL")) {
-              return `<span class="fail">${escapeHtml(line)}</span>`;
+      /**
+       * Mock port with REAL timing simulation
+       *
+       * Timing based on actual R4 WiFi bootloader behavior:
+       * - N# response: ~1ms
+       * - V# response: ~10ms
+       * - I# response: ~5ms
+       * - X# (erase): ~50ms for small, up to 500ms for large
+       * - Y# (flash write): ~20ms per 2KB chunk (blocking)
+       * - K# (reset): immediate, then board resets
+       */
+      class TimingMockPort {
+        constructor() {
+          this.rxQueue = [];
+          this.pendingBinary = 0;
+          this.totalBinaryReceived = 0;
+          this.chunkCount = 0;
+          this.closed = false;
+
+          // Timing configuration (milliseconds)
+          this.timing = {
+            nResponse: 2, // N# ACK delay
+            vResponse: 10, // V# version response
+            iResponse: 5, // I# info response
+            xErase: 50, // X# erase (varies by size)
+            ySetOffset: 2, // Y offset,0# ACK
+            yFlashWrite: 20, // Y flash write ACK (blocking)
+            kReset: 2, // K# reset ACK
+            binaryTransmit: 90, // Time to transmit 2KB @ 230400 baud
+          };
+        }
+
+        getInfo() {
+          return { usbVendorId: 0x2341, usbProductId: 0x006d };
+        }
+        async open() {
+          this.closed = false;
+        }
+        async close() {
+          this.closed = true;
+        }
+        async setSignals() {}
+
+        async queueResponse(bytes, delayMs) {
+          await new Promise((r) => setTimeout(r, delayMs));
+          if (!this.closed) {
+            this.rxQueue.push(new Uint8Array(bytes));
+          }
+        }
+
+        async processCommand(cmdStr) {
+          // N# - Normal mode
+          if (cmdStr === "N#") {
+            await this.queueResponse([0x0a, 0x0d], this.timing.nResponse);
+            return;
+          }
+
+          // V# - Version
+          if (cmdStr === "V#") {
+            const v = "Arduino Bootloader (SAM-BA extended) D21\n\r";
+            await this.queueResponse(
+              new TextEncoder().encode(v),
+              this.timing.vResponse
+            );
+            return;
+          }
+
+          // I# - Info
+          if (cmdStr === "I#") {
+            await this.queueResponse(
+              new TextEncoder().encode("ARDUINO\n\r"),
+              this.timing.iResponse
+            );
+            return;
+          }
+
+          // X# - Erase
+          if (cmdStr.match(/^X[0-9a-fA-F]+#$/)) {
+            await this.queueResponse([0x58, 0x0a, 0x0d], this.timing.xErase);
+            return;
+          }
+
+          // S# - SRAM write header (no response, binary follows)
+          const sMatch = cmdStr.match(/^S([0-9a-fA-F]+),([0-9a-fA-F]+)#$/);
+          if (sMatch) {
+            this.pendingBinary = parseInt(sMatch[2], 16);
+            this.totalBinaryReceived = 0;
+            return;
+          }
+
+          // Y# - Flash operations
+          const yMatch = cmdStr.match(/^Y([0-9a-fA-F]+),([0-9a-fA-F]+)#$/);
+          if (yMatch) {
+            const size = parseInt(yMatch[2], 16);
+            if (size === 0) {
+              // Y offset,0# - set copy offset (fast)
+              await this.queueResponse(
+                [0x59, 0x0a, 0x0d],
+                this.timing.ySetOffset
+              );
+            } else {
+              // Y addr,size# - actual flash write (BLOCKING - slow!)
+              this.chunkCount++;
+              await this.queueResponse(
+                [0x59, 0x0a, 0x0d],
+                this.timing.yFlashWrite
+              );
             }
-            if (line.includes("success") || line.includes("Runtime")) {
-              return `<span class="info">${escapeHtml(line)}</span>`;
-            }
-            if (line.includes("Chunk")) {
-              return `<span class="pass">${escapeHtml(line)}</span>`;
-            }
-            return escapeHtml(line);
-          })
-          .join("\n");
-      }
+            return;
+          }
 
-      async function executeTiming(sizeKB) {
-        const firmwareSize = sizeKB * 1024;
-        const progressText = document.getElementById("progressText");
-        const progressBar = document.getElementById("progressBar");
-        const output = document.getElementById("output");
-        const buttons = Array.from(
-          document.querySelectorAll(".controls button")
-        );
+          // K# - Reset
+          if (cmdStr === "K#") {
+            await this.queueResponse([0x4b, 0x0a, 0x0d], this.timing.kReset);
+            return;
+          }
+        }
 
-        buttons.forEach((btn) => (btn.disabled = true));
-        output.textContent = `Running timing simulation for ${sizeKB}KB...`;
-        progressBar.style.width = "15%";
-        progressText.textContent = "Handshake & erase";
+        get readable() {
+          const self = this;
+          return {
+            getReader() {
+              return {
+                async read() {
+                  const maxWait = 10000; // 10 second max wait
+                  const start = Date.now();
+                  while (self.rxQueue.length === 0 && !self.closed) {
+                    if (Date.now() - start > maxWait) {
+                      return { done: true };
+                    }
+                    await new Promise((r) => setTimeout(r, 5));
+                  }
+                  if (self.closed && self.rxQueue.length === 0) {
+                    return { done: true };
+                  }
+                  return { value: self.rxQueue.shift(), done: false };
+                },
+                releaseLock() {},
+                async cancel() {
+                  self.closed = true;
+                },
+              };
+            },
+          };
+        }
 
-        const result = await runTimingSimulation({ firmwareSize });
-        progressBar.style.width = "100%";
-        progressText.textContent = result.success
-          ? "Timing completed"
-          : "Timing failed";
+        get writable() {
+          const self = this;
+          return {
+            getWriter() {
+              return {
+                ready: Promise.resolve(),
+                async write(data) {
+                  const bytes = new Uint8Array(data);
 
-        const report = buildTimingReport(result);
-        renderReport(report);
-        buttons.forEach((btn) => (btn.disabled = false));
+                  // Binary data for S command
+                  if (self.pendingBinary > 0) {
+                    self.totalBinaryReceived += bytes.length;
+
+                    // Simulate transmission time
+                    const txTime = Math.ceil(
+                      (bytes.length * 10 * 1000) / 230400
+                    );
+                    await new Promise((r) => setTimeout(r, txTime));
+
+                    if (self.totalBinaryReceived >= self.pendingBinary) {
+                      self.pendingBinary = 0;
+                    }
+                    return;
+                  }
+
+                  // Text command
+                  const cmdStr = new TextDecoder().decode(bytes);
+                  await self.processCommand(cmdStr);
+                },
+                releaseLock() {},
+              };
+            },
+          };
+        }
       }
 
       window.runTimingTest = async function (sizeKB = 63) {
-        await executeTiming(sizeKB);
-      };
+        const output = document.getElementById("output");
+        output.innerHTML = "";
+        document.getElementById("btnRun").disabled = true;
+
+        const firmwareSize = sizeKB * 1024;
+        const chunkSize = BOSSA_RENESAS.memory.chunkSize || 4096;
+        const numChunks = Math.ceil(firmwareSize / chunkSize);
+
+        startTime = Date.now();
+
+        log("═".repeat(70), "header");
+        log(
+          `TIMING TEST: ${sizeKB}KB firmware (${numChunks} chunks)`,
+          "header"
+        );
+        log("═".repeat(70), "header");
+        log("");
+        log(`Firmware size: ${firmwareSize} bytes`);
+        log(`Chunk size: ${chunkSize} bytes`);
+        log(`Expected chunks: ${numChunks}`);
+        log("");
+
+        progress(0, "Starting...");
+
+        const mockPort = new TimingMockPort();
+        const bossa = new Bossa(mockPort);
+
+        try {
+          // ===== CONNECT =====
+          log("─".repeat(70));
+          log("PHASE 1: CONNECT", "header");
+          log("─".repeat(70));
+
+          await mockPort.open({ baudRate: 230400 });
+          await bossa.connect();
+          log("Port opened", "pass");
+          progress(5, "Connected");
+
+          // ===== HANDSHAKE =====
+          log("");
+          log("─".repeat(70));
+          log("PHASE 2: HANDSHAKE", "header");
+          log("─".repeat(70));
+
+          const handshakeStart = Date.now();
+          log("→ Sending N#...");
+          await bossa.hello({ attempts: 1, proceedOnFailure: true });
+          const handshakeTime = Date.now() - handshakeStart;
+          log(`✓ Handshake complete (${handshakeTime}ms)`, "pass");
+          progress(10, "Handshake complete");
+
+          // ===== ERASE =====
           log("");
           log("─".repeat(70));
           log("PHASE 3: ERASE", "header");

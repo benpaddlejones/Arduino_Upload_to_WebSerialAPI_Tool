@@ -3,53 +3,70 @@
  * Test All Boards Script
  *
  * Tests all board/strategy combinations and reports which work and which don't.
- * This runs in Node.js and imports the testing modules directly.
+ * This runs in Node.js and fetches boards from the arduino-bridge server.
  *
  * Usage: node scripts/test-all-boards.js
+ *
+ * Requirements:
+ *   - arduino-bridge server must be running on port 3001
+ *   - Run: cd arduino-bridge && npm start
  */
 
 import {
   PROTOCOL_TYPES,
   TESTABILITY,
   STRATEGY_TESTABILITY,
-  getProtocolForBoard,
+  getProtocolForBoardSync as getProtocolForBoard,
+  isStrategyCompatibleSync as isStrategyCompatible,
   getProtocolDescription,
   getStrategyTestability,
-  isStrategyCompatible,
   hasMockPortForProtocol,
 } from "../src/testing/boardProtocolMap.js";
 
-// Sample boards to test (representative of each protocol type)
-const TEST_BOARDS = [
-  // AVR boards (STK500)
-  { fqbn: "arduino:avr:uno", name: "Arduino Uno R3" },
-  { fqbn: "arduino:avr:nano", name: "Arduino Nano" },
-  { fqbn: "arduino:avr:mega", name: "Arduino Mega 2560" },
+// Bridge server URL
+const BRIDGE_URL = process.env.BRIDGE_URL || "http://localhost:3001";
 
-  // Renesas boards (BOSSA)
-  { fqbn: "arduino:renesas_uno:unor4wifi", name: "Arduino Uno R4 WiFi" },
-  { fqbn: "arduino:renesas_uno:minima", name: "Arduino Uno R4 Minima" },
+/**
+ * Fetch all installed boards from arduino-bridge server
+ * @returns {Promise<Array<{name: string, fqbn: string}>>}
+ */
+async function fetchInstalledBoards() {
+  try {
+    const response = await fetch(`${BRIDGE_URL}/api/boards`);
+    if (!response.ok) {
+      throw new Error(`HTTP ${response.status}: ${response.statusText}`);
+    }
+    const data = await response.json();
 
-  // SAMD boards (BOSSA)
-  { fqbn: "arduino:samd:mkr1000", name: "Arduino MKR1000" },
-  { fqbn: "arduino:samd:mkrzero", name: "Arduino MKR Zero" },
-  { fqbn: "arduino:samd:nano_33_iot", name: "Arduino Nano 33 IoT" },
+    // Extract unique boards (API may return duplicates)
+    const seenFqbns = new Set();
+    const boards = [];
 
-  // ESP32 boards (ESPTool)
-  { fqbn: "esp32:esp32:esp32", name: "ESP32 Dev Module" },
-  { fqbn: "esp32:esp32:esp32s3", name: "ESP32-S3" },
+    for (const board of data.boards || []) {
+      if (board.fqbn && !seenFqbns.has(board.fqbn)) {
+        seenFqbns.add(board.fqbn);
+        boards.push({
+          name: board.name,
+          fqbn: board.fqbn,
+        });
+      }
+    }
 
-  // RP2040 boards (UF2)
-  { fqbn: "rp2040:rp2040:rpipico", name: "Raspberry Pi Pico" },
-  {
-    fqbn: "arduino:mbed_nano:nanorp2040connect",
-    name: "Arduino Nano RP2040 Connect",
-  },
+    // Sort alphabetically by name
+    boards.sort((a, b) => a.name.localeCompare(b.name));
 
-  // Teensy boards
-  { fqbn: "teensy:avr:teensy41", name: "Teensy 4.1" },
-  { fqbn: "teensy:avr:teensy40", name: "Teensy 4.0" },
-];
+    return boards;
+  } catch (error) {
+    console.error(
+      `\n${colors.red}ERROR: Could not fetch boards from arduino-bridge server${colors.reset}`
+    );
+    console.error(`  URL: ${BRIDGE_URL}/api/boards`);
+    console.error(`  Error: ${error.message}`);
+    console.error(`\n  Make sure arduino-bridge is running:`);
+    console.error(`    cd arduino-bridge && npm start\n`);
+    process.exit(1);
+  }
+}
 
 // All strategies to test
 const STRATEGIES = Object.keys(STRATEGY_TESTABILITY);
@@ -84,8 +101,18 @@ function printSubHeader(text) {
 }
 
 // Run all tests
-function runAllTests() {
+async function runAllTests() {
   printHeader("ARDUINO UPLOAD TOOL - BOARD/STRATEGY COMPATIBILITY MATRIX");
+
+  // Fetch boards from server
+  console.log();
+  console.log(
+    `${colors.dim}Fetching installed boards from ${BRIDGE_URL}...${colors.reset}`
+  );
+  const TEST_BOARDS = await fetchInstalledBoards();
+  console.log(
+    `${colors.green}Found ${TEST_BOARDS.length} installed boards${colors.reset}`
+  );
 
   // Part 1: Strategy Testability Summary
   printSubHeader("STRATEGY TESTABILITY");
@@ -278,4 +305,7 @@ function runAllTests() {
   console.log();
 }
 
-runAllTests();
+runAllTests().catch((err) => {
+  console.error(`${colors.red}Fatal error: ${err.message}${colors.reset}`);
+  process.exit(1);
+});

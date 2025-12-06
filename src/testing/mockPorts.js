@@ -264,6 +264,13 @@ export class STK500MockPort {
 
 /**
  * BOSSA Mock Port - Simulates SAM-BA bootloader (R4 WiFi, SAMD, etc.)
+ *
+ * Binary Data Capture:
+ * - binaryChunks[] stores each complete binary chunk sent via S# command
+ * - Each entry contains: { size, data, hash }
+ * - hash is SHA-256 hex digest for fast comparison
+ * - Use getBinaryChunks() to retrieve captured data
+ * - Use compareBinaryData() to verify against expected firmware
  */
 export class BOSSAMockPort {
   constructor(log) {
@@ -273,6 +280,13 @@ export class BOSSAMockPort {
     this.closed = false;
     this.pendingBinary = 0;
     this.totalBinaryReceived = 0;
+    // Binary data capture for verification
+    this.binaryChunks = []; // Array of { size, data, hash }
+    this.currentBinaryBuffer = []; // Accumulator for current chunk
+    // Protocol validation tracking
+    this.appletLoaded = false; // Track if flash applet was uploaded
+    this.configWordsSet = false; // Track if W# configuration commands were sent
+    this.resetCommandSent = false; // Track if K# reset was sent
   }
 
   getInfo() {
@@ -321,6 +335,17 @@ export class BOSSAMockPort {
       return;
     }
 
+    // W# command - write word to address (configuration commands)
+    const wMatch = cmdStr.match(/^W([0-9a-fA-F]+),([0-9a-fA-F]+)#$/);
+    if (wMatch) {
+      const addr = wMatch[1];
+      const value = wMatch[2];
+      this.log(`BOSSA: W# (write word 0x${value} to 0x${addr})`);
+      this.configWordsSet = true;
+      this.queueResponse([0x57, 0x0a, 0x0d]); // W command ACK
+      return;
+    }
+
     const xMatch = cmdStr.match(/^X([0-9a-fA-F]+)#$/);
     if (xMatch) {
       this.log(`BOSSA: X# (erase at ${xMatch[1]})`);
@@ -330,9 +355,20 @@ export class BOSSAMockPort {
 
     const sMatch = cmdStr.match(/^S([0-9a-fA-F]+),([0-9a-fA-F]+)#$/);
     if (sMatch) {
+      const addr = parseInt(sMatch[1], 16);
       this.pendingBinary = parseInt(sMatch[2], 16);
+      this.pendingBinaryAddr = addr; // Track address for applet detection
       this.totalBinaryReceived = 0;
-      this.log(`BOSSA: S# (write ${this.pendingBinary} bytes to SRAM)`);
+      // Detect applet upload: 52 bytes (0x34) to address 0x0
+      if (addr === 0 && this.pendingBinary === 0x34) {
+        this.log(`BOSSA: S# (upload 52-byte flash applet to SRAM at 0x0)`);
+      } else {
+        this.log(
+          `BOSSA: S# (write ${
+            this.pendingBinary
+          } bytes to SRAM at 0x${addr.toString(16)})`
+        );
+      }
       return;
     }
 
@@ -347,6 +383,7 @@ export class BOSSAMockPort {
 
     if (cmdStr === "K#" || cmdStr === "G00000000#") {
       this.log("BOSSA: Reset");
+      this.resetCommandSent = true;
       this.queueResponse([0x4b, 0x0a, 0x0d]);
       return;
     }
@@ -389,11 +426,46 @@ export class BOSSAMockPort {
 
             // Handle binary data for S# command
             if (self.pendingBinary > 0) {
+              // Accumulate binary data
+              self.currentBinaryBuffer.push(...bytes);
               self.totalBinaryReceived += bytes.length;
+
               if (self.totalBinaryReceived >= self.pendingBinary) {
-                self.commands.push(`[BINARY:${self.totalBinaryReceived}]`);
+                // Chunk complete - store with hash for verification
+                const chunkData = new Uint8Array(
+                  self.currentBinaryBuffer.slice(0, self.pendingBinary)
+                );
+                const hash = await self.computeHash(chunkData);
+
+                // Track applet upload (52 bytes to address 0x0)
+                if (
+                  self.pendingBinaryAddr === 0 &&
+                  self.pendingBinary === 0x34
+                ) {
+                  self.appletLoaded = true;
+                  self.log(`BOSSA: Flash applet loaded (52 bytes)`);
+                }
+
+                self.binaryChunks.push({
+                  size: self.pendingBinary,
+                  addr: self.pendingBinaryAddr,
+                  data: chunkData,
+                  hash: hash,
+                  isApplet:
+                    self.pendingBinaryAddr === 0 && self.pendingBinary === 0x34,
+                });
+
+                self.commands.push(`[BINARY:${self.pendingBinary}]`);
+                self.log(
+                  `BOSSA: Received binary chunk ${self.binaryChunks.length}: ${
+                    self.pendingBinary
+                  } bytes, hash=${hash.substring(0, 16)}...`
+                );
+
                 self.pendingBinary = 0;
+                self.pendingBinaryAddr = 0;
                 self.totalBinaryReceived = 0;
+                self.currentBinaryBuffer = [];
               }
               return;
             }
@@ -406,5 +478,207 @@ export class BOSSAMockPort {
         };
       },
     };
+  }
+
+  /**
+   * Compute SHA-256 hash of binary data
+   * @param {Uint8Array} data - Binary data to hash
+   * @returns {Promise<string>} Hex string hash
+   */
+  async computeHash(data) {
+    try {
+      // Use Web Crypto API if available (browser)
+      if (typeof crypto !== "undefined" && crypto.subtle) {
+        const hashBuffer = await crypto.subtle.digest("SHA-256", data);
+        const hashArray = Array.from(new Uint8Array(hashBuffer));
+        return hashArray.map((b) => b.toString(16).padStart(2, "0")).join("");
+      }
+      // Fallback: simple checksum for Node.js or environments without crypto.subtle
+      let sum = 0;
+      for (let i = 0; i < data.length; i++) {
+        sum = (sum + data[i]) & 0xffffffff;
+      }
+      return `checksum:${sum.toString(16).padStart(8, "0")}:len:${data.length}`;
+    } catch (e) {
+      // Ultimate fallback
+      return `size:${data.length}`;
+    }
+  }
+
+  /**
+   * Get all captured binary chunks
+   * @returns {Array<{size: number, data: Uint8Array, hash: string}>}
+   */
+  getBinaryChunks() {
+    return this.binaryChunks;
+  }
+
+  /**
+   * Get total bytes received across all chunks
+   * @returns {number}
+   */
+  getTotalBinaryBytes() {
+    return this.binaryChunks.reduce((sum, chunk) => sum + chunk.size, 0);
+  }
+
+  /**
+   * Compare captured binary data against expected firmware
+   * @param {Uint8Array} expectedFirmware - Full expected firmware
+   * @param {number} chunkSize - Expected chunk size (from config)
+   * @returns {{
+   *   match: boolean,
+   *   totalExpectedBytes: number,
+   *   totalReceivedBytes: number,
+   *   expectedChunks: number,
+   *   receivedChunks: number,
+   *   mismatches: Array<{chunkIndex: number, expectedSize: number, actualSize: number, firstDiffOffset: number|null, expectedByte: number|null, actualByte: number|null}>
+   * }}
+   */
+  compareBinaryData(expectedFirmware, chunkSize) {
+    const result = {
+      match: true,
+      totalExpectedBytes: expectedFirmware.length,
+      totalReceivedBytes: this.getTotalBinaryBytes(),
+      expectedChunks: Math.ceil(expectedFirmware.length / chunkSize),
+      receivedChunks: this.binaryChunks.length,
+      chunkSize: chunkSize,
+      mismatches: [],
+    };
+
+    // Check chunk count
+    if (result.receivedChunks !== result.expectedChunks) {
+      result.match = false;
+    }
+
+    // Compare each chunk byte-by-byte
+    let firmwareOffset = 0;
+    for (
+      let i = 0;
+      i < Math.max(result.expectedChunks, result.receivedChunks);
+      i++
+    ) {
+      const expectedChunkSize = Math.min(
+        chunkSize,
+        expectedFirmware.length - firmwareOffset
+      );
+      const expectedChunk = expectedFirmware.slice(
+        firmwareOffset,
+        firmwareOffset + expectedChunkSize
+      );
+      const actualChunk = this.binaryChunks[i];
+
+      if (!actualChunk) {
+        result.match = false;
+        result.mismatches.push({
+          chunkIndex: i,
+          expectedSize: expectedChunkSize,
+          actualSize: 0,
+          firstDiffOffset: 0,
+          expectedByte: expectedChunk[0],
+          actualByte: null,
+          error: "MISSING_CHUNK",
+        });
+        firmwareOffset += chunkSize;
+        continue;
+      }
+
+      // Size mismatch
+      if (actualChunk.size !== expectedChunkSize) {
+        result.match = false;
+        result.mismatches.push({
+          chunkIndex: i,
+          expectedSize: expectedChunkSize,
+          actualSize: actualChunk.size,
+          firstDiffOffset: null,
+          expectedByte: null,
+          actualByte: null,
+          error: "SIZE_MISMATCH",
+        });
+        firmwareOffset += chunkSize;
+        continue;
+      }
+
+      // Byte-by-byte comparison
+      for (let j = 0; j < expectedChunkSize; j++) {
+        if (actualChunk.data[j] !== expectedChunk[j]) {
+          result.match = false;
+          result.mismatches.push({
+            chunkIndex: i,
+            expectedSize: expectedChunkSize,
+            actualSize: actualChunk.size,
+            firstDiffOffset: j,
+            expectedByte: expectedChunk[j],
+            actualByte: actualChunk.data[j],
+            error: "DATA_MISMATCH",
+          });
+          break; // Only report first mismatch per chunk
+        }
+      }
+
+      firmwareOffset += chunkSize;
+    }
+
+    return result;
+  }
+
+  /**
+   * Reset captured binary data (for re-running tests)
+   */
+  resetBinaryCapture() {
+    this.binaryChunks = [];
+    this.currentBinaryBuffer = [];
+    this.pendingBinary = 0;
+    this.pendingBinaryAddr = 0;
+    this.totalBinaryReceived = 0;
+  }
+
+  /**
+   * Get protocol validation status
+   * Checks if all required protocol elements were sent:
+   * - Flash applet uploaded (52 bytes to address 0x0)
+   * - Configuration words set (W# commands)
+   * - Reset command sent (K#)
+   *
+   * @returns {{
+   *   valid: boolean,
+   *   appletLoaded: boolean,
+   *   configWordsSet: boolean,
+   *   resetCommandSent: boolean,
+   *   errors: string[]
+   * }}
+   */
+  getProtocolValidation() {
+    const errors = [];
+
+    if (!this.appletLoaded) {
+      errors.push(
+        "Missing flash applet upload (S00000000,00000034# + 52 bytes)"
+      );
+    }
+    if (!this.configWordsSet) {
+      errors.push(
+        "Missing configuration words (W00000030,00000400# and W00000020,00000000#)"
+      );
+    }
+    if (!this.resetCommandSent) {
+      errors.push("Missing reset command (K#)");
+    }
+
+    return {
+      valid: errors.length === 0,
+      appletLoaded: this.appletLoaded,
+      configWordsSet: this.configWordsSet,
+      resetCommandSent: this.resetCommandSent,
+      errors: errors,
+    };
+  }
+
+  /**
+   * Reset all protocol validation state
+   */
+  resetProtocolValidation() {
+    this.appletLoaded = false;
+    this.configWordsSet = false;
+    this.resetCommandSent = false;
   }
 }

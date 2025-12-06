@@ -25,18 +25,26 @@ serial:
   parity: none
 
 timing:
-  reset_delay_ms: 2500        # Wait for bootloader after 1200 touch
-  command_timeout_ms: 1000    # Default command timeout
-  write_timeout_ms: 5000      # Write chunk timeout
-  erase_timeout_ms: 10000     # Full erase timeout
+  reset_delay_ms: 2500 # Wait for bootloader after 1200 touch
+  command_timeout_ms: 1000 # Default command timeout
+  write_timeout_ms: 5000 # Write chunk timeout
+  erase_timeout_ms: 10000 # Full erase timeout
   retry_count: 3
   retry_delay_ms: 500
 
 memory:
   flash_base: 0x00000000
-  flash_size: 0x40000         # 256KB
+  flash_size: 0x40000 # 256KB
   page_size: 256
-  chunk_size: 4096            # Optimal transfer size
+  chunk_size: 4096 # Optimal transfer size - CRITICAL: firmware must be padded to this boundary!
+  erase_page_size: 8192 # 8KB erase pages for Renesas RA4M1
+  sketch_offset: 0x4000 # 16KB bootloader offset (added internally by bootloader)
+
+# IMPORTANT: Chunk Alignment Requirement
+# The R_FLASH_LP_Write() in the bootloader is asynchronous.
+# Partial chunks (< chunk_size) may not complete before reset, causing
+# "successful" uploads to fail silently. Always pad firmware to chunk_size boundary.
+# See: https://github.com/arduino/arduino-renesas-bootloader
 
 # Commands are ASCII terminated with #
 # Responses are ASCII terminated with \n\r or specific format
@@ -45,27 +53,27 @@ commands:
     send: "N#"
     expect: "\n\r"
     description: "Switch to normal (binary) mode"
-    
+
   get_version:
     send: "V#"
     expect_pattern: ".*Arduino Bootloader.*"
     description: "Get bootloader version string"
-    
+
   read_word:
     send: "w{address},4#"
     expect_pattern: "[0-9A-Fa-f]{8}\n\r"
     description: "Read 32-bit word at address"
-    
+
   write_word:
     send: "W{address},{value}#"
     expect: "\n\r"
     description: "Write 32-bit word at address"
-    
+
   send_file:
     send: "S{address},{size}#"
     expect: "\n\r"
     description: "Start file send to address"
-    
+
   go:
     send: "G{address}#"
     expect: ""
@@ -75,11 +83,11 @@ handshake_sequence:
   - name: "Normal mode"
     command: normal_mode
     required: true
-    
+
   - name: "Get version"
     command: get_version
     required: true
-    
+
   - name: "Verify bootloader"
     validate: "response contains 'Arduino'"
     required: true
@@ -90,11 +98,11 @@ write_sequence:
     params:
       address: "{chunk_address}"
       size: "{chunk_size}"
-      
+
   - name: "Send chunk data"
     action: write_raw
     data: "{chunk_data}"
-    
+
   - name: "Verify write"
     command: read_word
     params:

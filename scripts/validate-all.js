@@ -158,6 +158,9 @@ async function runAllTests() {
     "protocol-trace-test.js": "JavaScript trace capture utility",
     "firmware-trace-test.html": "Firmware upload tracing",
     "browser-trace-test.js": "Browser-side trace capture",
+    "config-yaml-validation-test.html":
+      "⭐ Validates boardProtocols.js against YAML protocol specs (ground truth)",
+    "binary-comparison-test.html": "Binary data comparison utilities",
   };
 
   tests.protocol.concat(tests.other).forEach((file) => {

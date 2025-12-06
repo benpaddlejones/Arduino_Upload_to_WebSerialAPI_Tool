@@ -13,6 +13,10 @@ This tool automates the creation of upload strategies for Arduino boards by:
 
 ## Board Support Status
 
+> **Last Updated:** December 5, 2025  
+> **Test Script:** `node scripts/test-all-boards.js`  
+> **Total Installed Boards:** 33
+
 ### ✅ Hardware Verified (Actually Tested)
 
 These boards have been tested with real hardware uploads:
@@ -21,53 +25,55 @@ These boards have been tested with real hardware uploads:
 | ------------------- | -------- | ------------- | ----------- |
 | Arduino Uno R4 WiFi | BOSSA    | BOSSAStrategy | ✅ Verified |
 
-### 🧪 Mock Protocol Verified (Theoretically Working)
+### 🧪 Fully Testable (Mock Protocol Verified)
 
-These boards pass all mock protocol tests (30/31 boards). The protocol command sequences have been verified against the reference implementations but have not been tested on actual hardware yet.
+These boards have mock ports AND testable strategies. The protocol command sequences have been verified against the reference implementations.
+
+**32 of 33 boards are fully testable (97%)**
 
 #### STK500/AVR Boards (27 boards) → AVRStrategy
 
-| Board                 | FQBN                             | Commands |
-| --------------------- | -------------------------------- | -------- |
-| Arduino Yún           | `arduino:avr:yun`                | 67 ✅    |
-| Arduino Uno           | `arduino:avr:uno`                | 67 ✅    |
-| Arduino Uno Mini      | `arduino:avr:unomini`            | 67 ✅    |
-| Arduino Duemilanove   | `arduino:avr:diecimila`          | 67 ✅    |
-| Arduino Nano          | `arduino:avr:nano`               | 67 ✅    |
-| Arduino Mega 2560     | `arduino:avr:mega`               | 67 ✅    |
-| Arduino Mega ADK      | `arduino:avr:megaADK`            | 67 ✅    |
-| Arduino Leonardo      | `arduino:avr:leonardo`           | 67 ✅    |
-| Arduino Leonardo ETH  | `arduino:avr:leonardoeth`        | 67 ✅    |
-| Arduino Micro         | `arduino:avr:micro`              | 67 ✅    |
-| Arduino Esplora       | `arduino:avr:esplora`            | 67 ✅    |
-| Arduino Mini          | `arduino:avr:mini`               | 67 ✅    |
-| Arduino Ethernet      | `arduino:avr:ethernet`           | 67 ✅    |
-| Arduino Fio           | `arduino:avr:fio`                | 67 ✅    |
-| Arduino BT            | `arduino:avr:bt`                 | 67 ✅    |
-| LilyPad Arduino USB   | `arduino:avr:LilyPadUSB`         | 67 ✅    |
-| LilyPad Arduino       | `arduino:avr:lilypad`            | 67 ✅    |
-| Arduino Pro           | `arduino:avr:pro`                | 67 ✅    |
-| Arduino NG            | `arduino:avr:atmegang`           | 67 ✅    |
-| Arduino Robot Control | `arduino:avr:robotControl`       | 67 ✅    |
-| Arduino Robot Motor   | `arduino:avr:robotMotor`         | 67 ✅    |
-| Adafruit Gemma        | `arduino:avr:gemma`              | 67 ✅    |
-| Circuit Playground    | `arduino:avr:circuitplay32u4cat` | 67 ✅    |
-| Arduino Yún Mini      | `arduino:avr:yunmini`            | 67 ✅    |
-| Arduino Chiwawa       | `arduino:avr:chiwawa`            | 67 ✅    |
-| Arduino One           | `arduino:avr:one`                | 67 ✅    |
-| Arduino Uno WiFi      | `arduino:avr:unowifi`            | 67 ✅    |
+| Board                            | FQBN                             | Protocol |
+| -------------------------------- | -------------------------------- | -------- |
+| Adafruit Circuit Playground      | `arduino:avr:circuitplay32u4cat` | STK500   |
+| Arduino BT                       | `arduino:avr:bt`                 | STK500   |
+| Arduino Duemilanove or Diecimila | `arduino:avr:diecimila`          | STK500   |
+| Arduino Esplora                  | `arduino:avr:esplora`            | STK500   |
+| Arduino Ethernet                 | `arduino:avr:ethernet`           | STK500   |
+| Arduino Fio                      | `arduino:avr:fio`                | STK500   |
+| Arduino Gemma                    | `arduino:avr:gemma`              | STK500   |
+| Arduino Industrial 101           | `arduino:avr:chiwawa`            | STK500   |
+| Arduino Leonardo                 | `arduino:avr:leonardo`           | STK500   |
+| Arduino Leonardo ETH             | `arduino:avr:leonardoeth`        | STK500   |
+| Arduino Mega ADK                 | `arduino:avr:megaADK`            | STK500   |
+| Arduino Mega or Mega 2560        | `arduino:avr:mega`               | STK500   |
+| Arduino Micro                    | `arduino:avr:micro`              | STK500   |
+| Arduino Mini                     | `arduino:avr:mini`               | STK500   |
+| Arduino Nano                     | `arduino:avr:nano`               | STK500   |
+| Arduino NG or older              | `arduino:avr:atmegang`           | STK500   |
+| Arduino Pro or Pro Mini          | `arduino:avr:pro`                | STK500   |
+| Arduino Robot Control            | `arduino:avr:robotControl`       | STK500   |
+| Arduino Robot Motor              | `arduino:avr:robotMotor`         | STK500   |
+| Arduino Uno                      | `arduino:avr:uno`                | STK500   |
+| Arduino Uno Mini                 | `arduino:avr:unomini`            | STK500   |
+| Arduino Uno WiFi                 | `arduino:avr:unowifi`            | STK500   |
+| Arduino Yún                      | `arduino:avr:yun`                | STK500   |
+| Arduino Yún Mini                 | `arduino:avr:yunmini`            | STK500   |
+| LilyPad Arduino                  | `arduino:avr:lilypad`            | STK500   |
+| LilyPad Arduino USB              | `arduino:avr:LilyPadUSB`         | STK500   |
+| Linino One                       | `arduino:avr:one`                | STK500   |
 
-#### BOSSA/Renesas Boards (3 boards) → BOSSAStrategy
+#### BOSSA/ARM Boards (5 boards) → BOSSAStrategy
 
-| Board                 | FQBN                            | Commands |
-| --------------------- | ------------------------------- | -------- |
-| Arduino Uno R4 Minima | `arduino:renesas_uno:minima`    | 13 ✅    |
-| Arduino Uno R4 WiFi   | `arduino:renesas_uno:unor4wifi` | 13 ✅    |
-| Arduino Nano R4       | `arduino:renesas_uno:nanor4`    | 13 ✅    |
+| Board                    | FQBN                                  | Protocol |
+| ------------------------ | ------------------------------------- | -------- |
+| Arduino Nano 33 BLE      | `arduino:mbed_nano:nano33ble`         | BOSSA    |
+| Arduino Nano R4          | `arduino:renesas_uno:nanor4`          | BOSSA    |
+| Arduino Nano RP2040 Conn | `arduino:mbed_nano:nanorp2040connect` | BOSSA    |
+| Arduino UNO R4 Minima    | `arduino:renesas_uno:minima`          | BOSSA    |
+| Arduino UNO R4 WiFi      | `arduino:renesas_uno:unor4wifi`       | BOSSA    |
 
-### ⚠️ Not Yet Testable
-
-These boards require protocols that don't have mock port implementations yet:
+### ⚠️ Not Yet Testable (1 board)
 
 | Board             | FQBN                       | Protocol   | Reason                                 |
 | ----------------- | -------------------------- | ---------- | -------------------------------------- |
@@ -75,13 +81,27 @@ These boards require protocols that don't have mock port implementations yet:
 
 ### Supported Protocols Summary
 
-| Protocol        | Strategy        | Mock Port         | Boards Tested |
-| --------------- | --------------- | ----------------- | ------------- |
-| STK500v1 (AVR)  | AVRStrategy     | ✅ STK500MockPort | 27            |
-| BOSSA (Renesas) | BOSSAStrategy   | ✅ BOSSAMockPort  | 3             |
-| ESPTool         | ESPToolStrategy | ⏳ Planned        | 0             |
-| RP2040/UF2      | RP2040Strategy  | ⏳ Planned        | 0             |
-| Teensy Loader   | TeensyStrategy  | ⏳ Planned        | 0             |
+| Protocol       | Strategy        | Mock Port         | Boards Testable | Status           |
+| -------------- | --------------- | ----------------- | --------------- | ---------------- |
+| STK500v1 (AVR) | AVRStrategy     | ✅ STK500MockPort | 27              | ✅ Ready         |
+| BOSSA (ARM)    | BOSSAStrategy   | ✅ BOSSAMockPort  | 5               | ✅ Ready         |
+| RP2040/UF2     | RP2040Strategy  | ⏳ Planned        | 0               | 🔧 Needs mock    |
+| ESPTool        | ESPToolStrategy | ⏳ Planned        | 0               | 🔧 Not installed |
+| Teensy Loader  | TeensyStrategy  | ⏳ Planned        | 0               | 🔧 Not installed |
+
+### Dynamic Protocol Detection
+
+Protocol detection is **automatic** via `arduino-cli board details`. The system queries each board's `upload.tool` property to determine the correct protocol:
+
+| Upload Tool              | Protocol Type |
+| ------------------------ | ------------- |
+| `avrdude`                | STK500        |
+| `bossac`                 | BOSSA         |
+| `esptool`/`esptool_py`   | ESPTool       |
+| `picotool`/`rp2040tools` | RP2040        |
+| `teensyloader`           | Teensy        |
+| `dfu-util`               | DFU           |
+| `openocd`                | OpenOCD       |
 
 ## Quick Start
 

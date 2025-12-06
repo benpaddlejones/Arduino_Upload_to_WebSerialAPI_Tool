@@ -1,0 +1,290 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Binary Data Comparison Test</title>
+    <style>
+      body {
+        font-family: monospace;
+        padding: 20px;
+        background: #1a1a2e;
+        color: #eee;
+      }
+      h1 {
+        color: #00ff88;
+      }
+      button {
+        padding: 10px 20px;
+        margin: 5px;
+        cursor: pointer;
+        background: #16213e;
+        color: #eee;
+        border: 1px solid #0f3460;
+        border-radius: 4px;
+      }
+      button:hover {
+        background: #0f3460;
+      }
+      #output {
+        background: #0d1117;
+        padding: 15px;
+        border-radius: 8px;
+        white-space: pre-wrap;
+        max-height: 600px;
+        overflow-y: auto;
+        margin-top: 20px;
+        border: 1px solid #30363d;
+      }
+      .pass {
+        color: #3fb950;
+      }
+      .fail {
+        color: #f85149;
+      }
+      .warn {
+        color: #d29922;
+      }
+      .info {
+        color: #58a6ff;
+      }
+    </style>
+  </head>
+  <body>
+    <h1>🔬 Binary Data Comparison Test</h1>
+    <p>
+      Tests that the mock port captures and compares actual binary data, not
+      just command strings.
+    </p>
+
+    <div>
+      <button onclick="runBinaryTest()">Run Binary Comparison Test</button>
+      <button onclick="runFullProtocolTest()">
+        Run Full Protocol Test (BOSSA)
+      </button>
+      <button onclick="clearOutput()">Clear</button>
+    </div>
+
+    <div id="output">Click a button to run tests...</div>
+
+    <script type="module">
+      import { BOSSAMockPort } from "../src/testing/mockPorts.js";
+      import {
+        generateTestFirmware,
+        compareBinaryData,
+        buildBinaryComparisonReport,
+        runFullProtocolTest,
+        buildFullProtocolReport,
+      } from "../src/testing/commandComparison.js";
+      import { BOSSA_RENESAS_CONFIG } from "../src/config/boardProtocols.js";
+
+      const output = document.getElementById("output");
+
+      function log(msg, level = "info") {
+        const className = level;
+        output.innerHTML += `<span class="${className}">${msg}</span>\n`;
+        output.scrollTop = output.scrollHeight;
+      }
+
+      function clearOutput() {
+        output.innerHTML = "";
+      }
+      window.clearOutput = clearOutput;
+
+      /**
+       * Test 1: Direct binary comparison with BOSSAMockPort
+       */
+      async function runBinaryTest() {
+        clearOutput();
+        log(
+          "═══════════════════════════════════════════════════════════════",
+          "info"
+        );
+        log("  BINARY DATA COMPARISON TEST", "info");
+        log(
+          "═══════════════════════════════════════════════════════════════",
+          "info"
+        );
+        log("");
+
+        const chunkSize = BOSSA_RENESAS_CONFIG.memory.chunkSize;
+        log(`Using chunk size from config: ${chunkSize} bytes`, "info");
+
+        // Generate test firmware
+        const firmwareSize = 8192; // 2 chunks
+        const firmware = generateTestFirmware(firmwareSize);
+        log(
+          `Generated ${firmwareSize} byte test firmware (${Math.ceil(
+            firmwareSize / chunkSize
+          )} chunks)`,
+          "info"
+        );
+        log("");
+
+        // Create mock port
+        const mockPort = new BOSSAMockPort((msg) =>
+          log(`  [MOCK] ${msg}`, "info")
+        );
+        await mockPort.open();
+
+        // Simulate sending data (as the protocol would)
+        const writer = mockPort.writable.getWriter();
+
+        // Test 1: Send correct data
+        log("--- TEST 1: Sending correct firmware data ---", "info");
+
+        let offset = 0;
+        let chunkIndex = 0;
+        while (offset < firmware.length) {
+          const thisChunkSize = Math.min(chunkSize, firmware.length - offset);
+          const chunk = firmware.slice(offset, offset + thisChunkSize);
+
+          // Send S# command (write to SRAM)
+          const sramAddr = "00000034";
+          const sizeHex = thisChunkSize.toString(16).padStart(8, "0");
+          const cmd = `S${sramAddr},${sizeHex}#`;
+          await writer.write(new TextEncoder().encode(cmd));
+
+          // Send binary data
+          await writer.write(chunk);
+
+          log(`  Sent chunk ${chunkIndex}: ${thisChunkSize} bytes`, "info");
+          offset += chunkSize;
+          chunkIndex++;
+        }
+
+        writer.releaseLock();
+        log("");
+
+        // Verify captured data
+        log("--- CAPTURED CHUNKS ---", "info");
+        const chunks = mockPort.getBinaryChunks();
+        log(`Captured ${chunks.length} chunks:`, "info");
+        for (let i = 0; i < chunks.length; i++) {
+          const c = chunks[i];
+          log(
+            `  Chunk ${i}: ${c.size} bytes, hash=${c.hash.substring(0, 32)}...`,
+            "info"
+          );
+        }
+        log("");
+
+        // Run comparison
+        log("--- BINARY COMPARISON RESULT ---", "info");
+        const result = mockPort.compareBinaryData(firmware, chunkSize);
+
+        if (result.match) {
+          log("✅ PASS: All binary data matches!", "pass");
+        } else {
+          log("❌ FAIL: Binary data mismatch!", "fail");
+          for (const m of result.mismatches) {
+            log(`  Chunk ${m.chunkIndex}: ${m.error}`, "fail");
+            if (m.firstDiffOffset !== null) {
+              log(`    First diff at offset ${m.firstDiffOffset}`, "fail");
+              log(
+                `    Expected: 0x${m.expectedByte.toString(
+                  16
+                )}, Got: 0x${m.actualByte.toString(16)}`,
+                "fail"
+              );
+            }
+          }
+        }
+        log("");
+
+        // Test 2: Send corrupted data
+        log("--- TEST 2: Testing corruption detection ---", "info");
+        mockPort.resetBinaryCapture();
+
+        const corruptedFirmware = new Uint8Array(firmware);
+        corruptedFirmware[100] = 0xff; // Corrupt one byte
+
+        const writer2 = mockPort.writable.getWriter();
+        offset = 0;
+        while (offset < corruptedFirmware.length) {
+          const thisChunkSize = Math.min(
+            chunkSize,
+            corruptedFirmware.length - offset
+          );
+          const chunk = corruptedFirmware.slice(offset, offset + thisChunkSize);
+
+          const sramAddr = "00000034";
+          const sizeHex = thisChunkSize.toString(16).padStart(8, "0");
+          const cmd = `S${sramAddr},${sizeHex}#`;
+          await writer2.write(new TextEncoder().encode(cmd));
+          await writer2.write(chunk);
+
+          offset += chunkSize;
+        }
+        writer2.releaseLock();
+
+        // Compare against ORIGINAL (should detect corruption)
+        const corruptResult = mockPort.compareBinaryData(firmware, chunkSize);
+
+        if (!corruptResult.match) {
+          log("✅ PASS: Corruption detected correctly!", "pass");
+          for (const m of corruptResult.mismatches) {
+            log(`  Chunk ${m.chunkIndex}: ${m.error}`, "info");
+            if (m.firstDiffOffset !== null) {
+              log(
+                `    Diff at offset ${
+                  m.firstDiffOffset
+                }: expected 0x${m.expectedByte.toString(
+                  16
+                )}, got 0x${m.actualByte.toString(16)}`,
+                "info"
+              );
+            }
+          }
+        } else {
+          log("❌ FAIL: Corruption was NOT detected!", "fail");
+        }
+
+        await mockPort.close();
+        log("");
+        log(
+          "═══════════════════════════════════════════════════════════════",
+          "info"
+        );
+        log("  TEST COMPLETE", "info");
+        log(
+          "═══════════════════════════════════════════════════════════════",
+          "info"
+        );
+      }
+      window.runBinaryTest = runBinaryTest;
+
+      /**
+       * Test 2: Full protocol test with binary verification
+       */
+      async function runFullTest() {
+        clearOutput();
+        log(
+          "═══════════════════════════════════════════════════════════════",
+          "info"
+        );
+        log("  FULL PROTOCOL TEST (with Binary Verification)", "info");
+        log(
+          "═══════════════════════════════════════════════════════════════",
+          "info"
+        );
+        log("");
+
+        try {
+          const result = await runFullProtocolTest({
+            boardFqbn: "arduino:renesas_uno:unor4wifi",
+            strategyName: "BOSSAStrategy",
+            firmwareSize: 8192,
+          });
+
+          const report = buildFullProtocolReport(result);
+          log(report, result.success ? "pass" : "fail");
+        } catch (error) {
+          log(`Error: ${error.message}`, "fail");
+          log(error.stack, "fail");
+        }
+      }
+      window.runFullProtocolTest = runFullTest;
+    </script>
+  </body>
+</html>

@@ -5,6 +5,9 @@
  * protocol type. This determines which mock port and expected commands
  * to use during testing.
  *
+ * Protocol information is fetched dynamically from the arduino-cli via
+ * the bridge server's /api/board-details endpoint.
+ *
  * @module testing/boardProtocolMap
  *
  * @example
@@ -14,16 +17,26 @@
  *   isStrategyCompatible,
  * } from './boardProtocolMap.js';
  *
- * // Get protocol for a board
- * const protocol = getProtocolForBoard('arduino:avr:uno');
+ * // Get protocol for a board (async - fetches from server)
+ * const protocol = await getProtocolForBoard('arduino:avr:uno');
  * // Returns: 'stk500'
  *
  * // Check compatibility
- * const result = isStrategyCompatible('arduino:avr:uno', 'AVRStrategy');
+ * const result = await isStrategyCompatible('arduino:avr:uno', 'AVRStrategy');
  * // Returns: { compatible: true }
  *
  * @see {@link docs/TOOLS.md} for complete documentation
  */
+
+// Bridge server base URL
+const BRIDGE_BASE = import.meta.env?.VITE_BRIDGE_URL ?? "";
+
+/**
+ * Cache for board protocol lookups to avoid repeated API calls
+ * @type {Map<string, {protocol: string, uploadTool: string, timestamp: number}>}
+ */
+const boardProtocolCache = new Map();
+const CACHE_TTL_MS = 5 * 60 * 1000; // 5 minutes
 
 /**
  * Supported upload protocol types
@@ -36,6 +49,8 @@
  * @property {string} ESPTOOL - ESP32/ESP8266 protocol
  * @property {string} RP2040 - Raspberry Pi Pico UF2 protocol
  * @property {string} TEENSY - Teensy Loader protocol
+ * @property {string} DFU - DFU bootloader protocol
+ * @property {string} OPENOCD - OpenOCD debug protocol
  * @property {string} UNKNOWN - Protocol could not be determined
  */
 export const PROTOCOL_TYPES = {
@@ -44,6 +59,8 @@ export const PROTOCOL_TYPES = {
   ESPTOOL: "esptool",
   RP2040: "rp2040",
   TEENSY: "teensy",
+  DFU: "dfu",
+  OPENOCD: "openocd",
   UNKNOWN: "unknown",
 };
 
@@ -145,17 +162,86 @@ export function getStrategyTestability(strategyName) {
 }
 
 /**
- * Determine the upload protocol type for a given board FQBN
+ * Fetch board details from the bridge server
+ *
+ * @param {string} fqbn - Fully Qualified Board Name
+ * @returns {Promise<Object|null>} Board details or null on error
+ */
+async function fetchBoardDetails(fqbn) {
+  try {
+    const response = await fetch(
+      `${BRIDGE_BASE}/api/board-details/${encodeURIComponent(fqbn)}`
+    );
+    if (!response.ok) {
+      console.warn(
+        `[boardProtocolMap] Failed to fetch details for ${fqbn}: ${response.status}`
+      );
+      return null;
+    }
+    return await response.json();
+  } catch (error) {
+    console.warn(
+      `[boardProtocolMap] Error fetching details for ${fqbn}:`,
+      error.message
+    );
+    return null;
+  }
+}
+
+/**
+ * Determine the upload protocol type for a given board FQBN.
+ *
+ * This function now fetches protocol info dynamically from arduino-cli
+ * via the bridge server. It caches results for performance.
  *
  * @param {string} fqbn - Fully Qualified Board Name (e.g., 'arduino:avr:uno')
- * @returns {string} Protocol type from PROTOCOL_TYPES enum
+ * @returns {Promise<string>} Protocol type from PROTOCOL_TYPES enum
  *
  * @example
- * getProtocolForBoard('arduino:avr:uno')        // 'stk500'
- * getProtocolForBoard('arduino:renesas_uno:unor4wifi')  // 'bossa'
- * getProtocolForBoard('esp32:esp32:esp32')     // 'esptool'
+ * await getProtocolForBoard('arduino:avr:uno')        // 'stk500'
+ * await getProtocolForBoard('arduino:renesas_uno:unor4wifi')  // 'bossa'
+ * await getProtocolForBoard('arduino:mbed_nano:nano33ble')    // 'bossa'
  */
-export function getProtocolForBoard(fqbn) {
+export async function getProtocolForBoard(fqbn) {
+  if (!fqbn) return PROTOCOL_TYPES.UNKNOWN;
+
+  // Check cache first
+  const cached = boardProtocolCache.get(fqbn);
+  if (cached && Date.now() - cached.timestamp < CACHE_TTL_MS) {
+    return cached.protocol;
+  }
+
+  // Fetch from server
+  const details = await fetchBoardDetails(fqbn);
+
+  if (details && details.protocolType) {
+    const protocol = details.protocolType;
+    boardProtocolCache.set(fqbn, {
+      protocol,
+      uploadTool: details.uploadTool,
+      timestamp: Date.now(),
+    });
+    return protocol;
+  }
+
+  // Fallback to static heuristics if server fails
+  const fallback = getProtocolForBoardSync(fqbn);
+  boardProtocolCache.set(fqbn, {
+    protocol: fallback,
+    uploadTool: null,
+    timestamp: Date.now(),
+  });
+  return fallback;
+}
+
+/**
+ * Synchronous fallback for protocol detection using FQBN heuristics.
+ * Used when the server is unavailable.
+ *
+ * @param {string} fqbn - Fully Qualified Board Name
+ * @returns {string} Protocol type from PROTOCOL_TYPES enum
+ */
+export function getProtocolForBoardSync(fqbn) {
   if (!fqbn) return PROTOCOL_TYPES.UNKNOWN;
 
   const lowerFqbn = fqbn.toLowerCase();
@@ -180,6 +266,11 @@ export function getProtocolForBoard(fqbn) {
     return PROTOCOL_TYPES.BOSSA;
   }
 
+  // mbed_nano boards (Nano 33 BLE, Nano RP2040 Connect) use BOSSA
+  if (lowerFqbn.includes("arduino:mbed_nano:")) {
+    return PROTOCOL_TYPES.BOSSA;
+  }
+
   // ESP32/ESP8266 boards use ESPTool
   if (lowerFqbn.includes("esp32:") || lowerFqbn.includes("esp8266:")) {
     return PROTOCOL_TYPES.ESPTOOL;
@@ -199,28 +290,49 @@ export function getProtocolForBoard(fqbn) {
 }
 
 /**
+ * Strategy map for protocol to strategy name conversion
+ * @private
+ */
+const PROTOCOL_STRATEGY_MAP = {
+  [PROTOCOL_TYPES.STK500]: "AVRStrategy",
+  [PROTOCOL_TYPES.BOSSA]: "BOSSAStrategy",
+  [PROTOCOL_TYPES.ESPTOOL]: "ESPToolStrategy",
+  [PROTOCOL_TYPES.RP2040]: "RP2040Strategy",
+  [PROTOCOL_TYPES.TEENSY]: "TeensyStrategy",
+  [PROTOCOL_TYPES.DFU]: "DFUStrategy",
+  [PROTOCOL_TYPES.OPENOCD]: "OpenOCDStrategy",
+  [PROTOCOL_TYPES.UNKNOWN]: null,
+};
+
+/**
  * Get the expected strategy class name for a board
+ *
+ * @param {string} fqbn - Fully Qualified Board Name
+ * @returns {Promise<string|null>} Strategy class name or null if unknown
+ *
+ * @example
+ * await getExpectedStrategyForBoard('arduino:avr:uno')  // 'AVRStrategy'
+ * await getExpectedStrategyForBoard('arduino:renesas_uno:unor4wifi')  // 'BOSSAStrategy'
+ */
+export async function getExpectedStrategyForBoard(fqbn) {
+  const protocol = await getProtocolForBoard(fqbn);
+  return PROTOCOL_STRATEGY_MAP[protocol] || null;
+}
+
+/**
+ * Get the expected strategy class name for a board (synchronous version)
+ *
+ * Uses heuristic FQBN pattern matching. For accurate detection, use the async version.
  *
  * @param {string} fqbn - Fully Qualified Board Name
  * @returns {string|null} Strategy class name or null if unknown
  *
  * @example
- * getExpectedStrategyForBoard('arduino:avr:uno')  // 'AVRStrategy'
- * getExpectedStrategyForBoard('arduino:renesas_uno:unor4wifi')  // 'BOSSAStrategy'
+ * getExpectedStrategyForBoardSync('arduino:avr:uno')  // 'AVRStrategy'
  */
-export function getExpectedStrategyForBoard(fqbn) {
-  const protocol = getProtocolForBoard(fqbn);
-
-  const strategyMap = {
-    [PROTOCOL_TYPES.STK500]: "AVRStrategy",
-    [PROTOCOL_TYPES.BOSSA]: "BOSSAStrategy",
-    [PROTOCOL_TYPES.ESPTOOL]: "ESPToolStrategy",
-    [PROTOCOL_TYPES.RP2040]: "RP2040Strategy",
-    [PROTOCOL_TYPES.TEENSY]: "TeensyStrategy",
-    [PROTOCOL_TYPES.UNKNOWN]: null,
-  };
-
-  return strategyMap[protocol];
+export function getExpectedStrategyForBoardSync(fqbn) {
+  const protocol = getProtocolForBoardSync(fqbn);
+  return PROTOCOL_STRATEGY_MAP[protocol] || null;
 }
 
 /**
@@ -228,7 +340,7 @@ export function getExpectedStrategyForBoard(fqbn) {
  *
  * @param {string} fqbn - Fully Qualified Board Name
  * @param {string} strategyName - Name of the strategy to check
- * @returns {Object} Compatibility result
+ * @returns {Promise<Object>} Compatibility result
  * @returns {boolean} result.compatible - Whether strategy matches board
  * @returns {string} [result.reason] - Explanation if not compatible
  * @returns {string} [result.expectedProtocol] - Protocol the board needs
@@ -236,11 +348,11 @@ export function getExpectedStrategyForBoard(fqbn) {
  *
  * @example
  * // Compatible
- * isStrategyCompatible('arduino:avr:uno', 'AVRStrategy')
+ * await isStrategyCompatible('arduino:avr:uno', 'AVRStrategy')
  * // Returns: { compatible: true }
  *
  * // Incompatible
- * isStrategyCompatible('arduino:avr:uno', 'BOSSAStrategy')
+ * await isStrategyCompatible('arduino:avr:uno', 'BOSSAStrategy')
  * // Returns: {
  * //   compatible: false,
  * //   reason: 'Board arduino:avr:uno expects AVRStrategy but got BOSSAStrategy',
@@ -248,8 +360,8 @@ export function getExpectedStrategyForBoard(fqbn) {
  * //   expectedStrategy: 'AVRStrategy'
  * // }
  */
-export function isStrategyCompatible(fqbn, strategyName) {
-  const expectedStrategy = getExpectedStrategyForBoard(fqbn);
+export async function isStrategyCompatible(fqbn, strategyName) {
+  const expectedStrategy = await getExpectedStrategyForBoard(fqbn);
 
   if (!expectedStrategy) {
     return { compatible: false, reason: `Unknown board protocol for ${fqbn}` };
@@ -271,10 +383,60 @@ export function isStrategyCompatible(fqbn, strategyName) {
     return { compatible: true };
   }
 
+  const protocol = await getProtocolForBoard(fqbn);
   return {
     compatible: false,
     reason: `Board ${fqbn} expects ${expectedStrategy} but got ${strategyName}`,
-    expectedProtocol: getProtocolForBoard(fqbn),
+    expectedProtocol: protocol,
+    expectedStrategy,
+  };
+}
+
+/**
+ * Check if a strategy is compatible with a board's protocol (synchronous version)
+ *
+ * Uses heuristic FQBN pattern matching. For accurate detection, use the async version.
+ *
+ * @param {string} fqbn - Fully Qualified Board Name
+ * @param {string} strategyName - Name of the strategy to check
+ * @returns {Object} Compatibility result
+ * @returns {boolean} result.compatible - Whether strategy matches board
+ * @returns {string} [result.reason] - Explanation if not compatible
+ * @returns {string} [result.expectedProtocol] - Protocol the board needs
+ * @returns {string} [result.expectedStrategy] - Strategy the board expects
+ *
+ * @example
+ * isStrategyCompatibleSync('arduino:avr:uno', 'AVRStrategy')
+ * // Returns: { compatible: true }
+ */
+export function isStrategyCompatibleSync(fqbn, strategyName) {
+  const expectedStrategy = getExpectedStrategyForBoardSync(fqbn);
+
+  if (!expectedStrategy) {
+    return { compatible: false, reason: `Unknown board protocol for ${fqbn}` };
+  }
+
+  // Normalize strategy names for comparison
+  const normalizedExpected = expectedStrategy
+    .toLowerCase()
+    .replace(/strategy$/, "");
+  const normalizedActual = strategyName.toLowerCase().replace(/strategy$/, "");
+
+  // Check for exact match or reasonable equivalents
+  if (normalizedExpected === normalizedActual) {
+    return { compatible: true };
+  }
+
+  // BOSSAStrategy also covers SAMD BOSSA boards
+  if (normalizedExpected === "r4wifi" && normalizedActual === "bossa") {
+    return { compatible: true };
+  }
+
+  const protocol = getProtocolForBoardSync(fqbn);
+  return {
+    compatible: false,
+    reason: `Board ${fqbn} expects ${expectedStrategy} but got ${strategyName}`,
+    expectedProtocol: protocol,
     expectedStrategy,
   };
 }
@@ -296,6 +458,8 @@ export function getProtocolDescription(protocol) {
     [PROTOCOL_TYPES.ESPTOOL]: "ESPTool (ESP32/ESP8266)",
     [PROTOCOL_TYPES.RP2040]: "UF2 (RP2040)",
     [PROTOCOL_TYPES.TEENSY]: "Teensy Loader",
+    [PROTOCOL_TYPES.DFU]: "DFU Bootloader",
+    [PROTOCOL_TYPES.OPENOCD]: "OpenOCD Debug",
     [PROTOCOL_TYPES.UNKNOWN]: "Unknown Protocol",
   };
   return descriptions[protocol] || "Unknown";
@@ -312,4 +476,11 @@ export function hasMockPortForProtocol(protocol) {
   return (
     protocol === PROTOCOL_TYPES.STK500 || protocol === PROTOCOL_TYPES.BOSSA
   );
+}
+
+/**
+ * Clear the board protocol cache (useful for testing)
+ */
+export function clearProtocolCache() {
+  boardProtocolCache.clear();
 }

@@ -1,10 +1,20 @@
 import { Bossa } from "../protocols/Bossa.js";
+import {
+  BOSSA_RENESAS_CONFIG,
+  getProtocolConfig,
+  getChunkSize,
+  validateFirmware,
+  padFirmwareToChunkBoundary,
+} from "../config/boardProtocols.js";
 
 /**
  * BOSSA Upload Strategy using SAM-BA Protocol
  *
  * This strategy handles firmware uploads to boards using the BOSSA/SAM-BA protocol via Web Serial API.
  * Supports: Arduino R4 WiFi, R4 Minima, Nano R4, and other Renesas/SAMD boards.
+ *
+ * CONFIGURATION: All protocol parameters are loaded from boardProtocols.js
+ * which is the SINGLE SOURCE OF TRUTH matching the YAML protocol files.
  *
  * BOOTLOADER ENTRY: Works reliably via 1200 baud touch
  * =======================================================
@@ -16,26 +26,38 @@ import { Bossa } from "../protocols/Bossa.js";
  *
  * PROTOCOL: SAM-BA Extended (BOSSA)
  * ==================================
- * - Baud rate: 230400 (confirmed via Wireshark capture)
+ * - Baud rate: From config (230400 for Renesas)
  * - Commands: N#, V#, S#, Y#, G# (see Bossa.js for details)
- * - Flash offset: 0x4000 (bootloader adds SKETCH_FLASH_OFFSET internally)
+ * - Flash offset: From config (0x4000 for Renesas)
+ * - Chunk size: From config (4096 bytes - MUST match Wireshark capture!)
  *
  * SOURCE OF TRUTH:
+ * @see config/boardProtocols.js - Protocol configuration
+ * @see protocols/bossa-renesas.yaml - YAML definition
  * @see https://github.com/arduino/arduino-renesas-bootloader/blob/main/src/bossa.c
  */
 export class BOSSAStrategy {
   constructor() {
     this.name = "BOSSA/SAM-BA";
 
-    // R4 WiFi bootloader confirmed at 230400 from Wireshark capture
-    this.PRIMARY_BAUD = 230400;
+    // Load configuration from centralized config (matches YAML protocol files)
+    this.config = BOSSA_RENESAS_CONFIG;
+
+    // Serial configuration from config
+    this.PRIMARY_BAUD = this.config.serial.baudUpload; // 230400
+    this.TOUCH_BAUD = this.config.serial.baudTouch; // 1200
 
     // Fallback baud rates if primary doesn't work
     this.ALL_BAUD_RATES = [
-      230400, 115200, 921600, 460800, 57600, 38400, 19200, 9600,
+      this.PRIMARY_BAUD,
+      115200,
+      921600,
+      460800,
+      57600,
+      38400,
+      19200,
+      9600,
     ];
-
-    this.TOUCH_BAUD = 1200; // For bootloader entry
   }
 
   /**
@@ -699,10 +721,113 @@ export class BOSSAStrategy {
       console.log(`[BOSSA] Execution (go) offset: 0x${goOffset.toString(16)}`);
       console.log(`[BOSSA] data_buffer offset: 0x${sramBufferA.toString(16)}`);
 
-      const firmware = new Uint8Array(data);
-      const totalBytes = firmware.length;
+      // Validate firmware before upload
+      const validation = validateFirmware(data, fqbn);
+      console.log(`[BOSSA] Firmware validation:`, validation);
 
-      // Step 1: Erase flash (required for R4)
+      if (!validation.valid) {
+        console.error(
+          `[BOSSA] ❌ Firmware validation FAILED:`,
+          validation.errors
+        );
+        throw new Error(
+          `Firmware validation failed: ${validation.errors.join("; ")}`
+        );
+      }
+
+      if (validation.warnings.length > 0) {
+        console.warn(`[BOSSA] ⚠️ Firmware warnings:`, validation.warnings);
+        validation.warnings.forEach((w) => console.warn(`  - ${w}`));
+      }
+
+      if (validation.recommendations.padding) {
+        console.log(
+          `[BOSSA] 📐 Applying chunk padding: ${validation.recommendations.padding.originalSize} → ${validation.recommendations.padding.paddedSize} bytes`
+        );
+      }
+
+      // Pad firmware to chunk boundary (fixes partial chunk write issues)
+      const firmware = padFirmwareToChunkBoundary(data, fqbn);
+      const totalBytes = firmware.length;
+      console.log(
+        `[BOSSA] Firmware size: ${data.byteLength} bytes (padded to ${totalBytes} bytes)`
+      );
+
+      // Step 1: Upload flash applet (matches Arduino IDE protocol from Wireshark)
+      // The IDE uploads a 52-byte applet to data_buffer[0] before writing firmware
+      // This applet is ARM Thumb code used for flash operations
+      if (fqbn && fqbn.includes("renesas_uno")) {
+        console.log(`[BOSSA] Uploading flash applet (52 bytes)...`);
+        if (progressCallback) progressCallback(10, "Uploading flash applet...");
+
+        // Flash applet extracted from Arduino IDE Wireshark capture (R4.pcapng)
+        // S00000000,00000034# followed by 52 bytes of ARM Thumb code
+        const FLASH_APPLET = new Uint8Array([
+          0x09,
+          0x48,
+          0x0a,
+          0x49,
+          0x0a,
+          0x4a,
+          0x02,
+          0xe0,
+          0x08,
+          0xc9,
+          0x08,
+          0xc0,
+          0x01,
+          0x3a,
+          0x00,
+          0x2a,
+          0xfa,
+          0xd1,
+          0x04,
+          0x48,
+          0x00,
+          0x28,
+          0x01,
+          0xd1,
+          0x01,
+          0x48,
+          0x85,
+          0x46,
+          0x70,
+          0x47,
+          0xc0,
+          0x46,
+          0x00,
+          0x00,
+          0x00,
+          0x00,
+          0x00,
+          0x00,
+          0x00,
+          0x00,
+          0x00,
+          0x00,
+          0x00,
+          0x00,
+          0x00,
+          0x00,
+          0x00,
+          0x00,
+          0x00,
+          0x00,
+          0x00,
+          0x00, // 52 bytes (0x34) total
+        ]);
+        await bossa.writeBinary(0x00, FLASH_APPLET);
+        console.log(`[BOSSA] Flash applet uploaded`);
+
+        // W# register commands from Arduino IDE (flash configuration)
+        // W00000030,00000400# and W00000020,00000000#
+        console.log(`[BOSSA] Configuring flash registers...`);
+        await bossa.writeWord(0x30, 0x400);
+        await bossa.writeWord(0x20, 0x00);
+        console.log(`[BOSSA] Flash registers configured`);
+      }
+
+      // Step 2: Erase flash (required for R4)
       console.log(`[BOSSA] Erasing flash...`);
       if (progressCallback) progressCallback(12, "Erasing flash...");
 
@@ -716,27 +841,29 @@ export class BOSSAStrategy {
       // Use the chipErase method which properly waits for X command ACK
       // X command also has internal 0x4000 offset added by bootloader
       await bossa.chipErase(flashWriteOffset);
-
-      // Skip W commands for now - they may only be needed for applet-based approach
-      // The direct SAM-BA Y command should work without flash register config
-      // If this doesn't work, we may need to implement the applet approach
       console.log(`[BOSSA] Flash erased, starting write...`);
 
       // Step 2: Write flash in chunks
       //
-      // SAM-BA R4 WiFi protocol (from bootloader source):
+      // SAM-BA R4 WiFi protocol (from bootloader source + Wireshark capture):
       // 1. S[buffer_offset],[size]# - Write data to bootloader's data_buffer[]
       // 2. Y[buffer_offset],0# - Set copyOffset (where to copy FROM in data_buffer)
       // 3. Y[flash_offset],[size]# - Write from data_buffer to flash
       //    (bootloader adds SKETCH_FLASH_OFFSET internally: physical_addr = 0x4000 + flash_offset)
       //
-      // Using 2048-byte (0x800) chunks to match PROGRAM_BLOCK_SIZE
-      // This ensures each Y write aligns with bootloader's erase granularity
-      // (bootloader erases 2 blocks = 4KB when address % 0x800 == 0)
-      const chunkSize = 2048;
+      // Chunk size from config (MUST match Wireshark capture!)
+      // Renesas: 4096 bytes (0x1000) - verified in R4.pcapng
+      const protocolConfig = getProtocolConfig(fqbn) || this.config;
+      const chunkSize =
+        protocolConfig.memory?.chunkSize || this.config.memory.chunkSize;
       const numChunks = Math.ceil(totalBytes / chunkSize);
       console.log(
         `[BOSSA] Writing ${totalBytes} bytes in ${numChunks} chunks (${chunkSize} bytes each)...`
+      );
+      console.log(
+        `[BOSSA] Chunk size from config: ${chunkSize} (protocol: ${
+          protocolConfig.variant || "default"
+        })`
       );
       if (progressCallback) progressCallback(15, "Writing flash...");
 
@@ -775,13 +902,18 @@ export class BOSSAStrategy {
       console.log("[BOSSA] Waiting for flash operations to complete...");
       await new Promise((resolve) => setTimeout(resolve, 500));
 
-      // NOTE: CRC verification via Z command times out on R4 WiFi bootloader
-      // The bootloader seems to not respond to Z commands after Y writes
-      // For now, we skip verification and trust the Y ACKs
-      // TODO: Investigate why Z command doesn't respond
-      console.log(
-        "[BOSSA] Skipping CRC verification (Z command not responding)"
-      );
+      // Try to verify first chunk's CRC to debug flash issues
+      console.log("[BOSSA] Attempting CRC verification of first chunk...");
+      try {
+        const firstChunk = firmware.subarray(0, Math.min(4096, totalBytes));
+        const crcOk = await bossa.verifyCRC(0, firstChunk.length, firstChunk);
+        console.log(
+          `[BOSSA] CRC verification: ${crcOk ? "PASS" : "FAIL or TIMEOUT"}`
+        );
+      } catch (e) {
+        console.log(`[BOSSA] CRC verification error: ${e.message}`);
+      }
+
       if (progressCallback) progressCallback(96, "Finalizing...");
 
       console.log("[BOSSA] Resetting device to run new firmware...");
